@@ -354,6 +354,7 @@ function renderModals(card, ctx) {
                     </div>`
                   : `
                     <div class="macro-row">
+                      <span class="macro-pill">${card._priceCompareResult.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир по Алматы"}</span>
                       ${
                         card._priceCompareResult.your_last_price !== null && card._priceCompareResult.your_last_price !== undefined
                           ? `<span class="macro-pill">🏠 Ваша прошлая цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`

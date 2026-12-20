@@ -40,6 +40,7 @@ function renderHistoryTab(card, ctx) {
             promos
               ? `
                 <div class="macro-row">
+                  <span class="macro-pill">${promos.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир Magnum Алматы"}</span>
                   <span class="macro-pill">${escapeHtml(promos.summary || "Готово")}</span>
                   ${promos.cached ? `<span class="who-tag">⚡ из кеша (12ч)</span>` : ""}
                 </div>

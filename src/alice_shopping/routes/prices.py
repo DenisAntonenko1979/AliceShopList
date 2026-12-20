@@ -44,7 +44,8 @@ async def compare_online_prices(request: Request, body: PriceCompareBody) -> dic
         )
     except Exception as exc:
         logger.exception("compare_online_prices failed")
-        raise HTTPException(status_code=502, detail=f"Не удалось сравнить онлайн-цены: {exc}")
+        msg = str(exc) or type(exc).__name__
+        raise HTTPException(status_code=502, detail=f"Не удалось сравнить онлайн-цены: {msg}")
 
 
 @router.post("/api/prices/magnum-promos")
@@ -81,4 +82,5 @@ async def check_magnum_promos(request: Request, body: MagnumPromosBody) -> dict[
         )
     except Exception as exc:
         logger.exception("check_magnum_promos failed")
-        raise HTTPException(status_code=502, detail=f"Не удалось проверить акции Magnum: {exc}")
+        msg = str(exc) or type(exc).__name__
+        raise HTTPException(status_code=502, detail=f"Не удалось проверить акции Magnum: {msg}")

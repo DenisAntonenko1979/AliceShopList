@@ -169,7 +169,10 @@ class CulinaryAIService:
             try:
                 from google import genai
 
-                self._client = genai.Client(api_key=settings.gemini_api_key)
+                self._client = genai.Client(
+                    api_key=settings.gemini_api_key,
+                    http_options={"retry_options": {"attempts": 1}},
+                )
             except Exception as exc:
                 logger.warning("CulinaryAIService: failed to init Gemini client: %s", exc)
 
@@ -564,15 +567,37 @@ class CulinaryAIService:
             "Проверь Magnum (и Magnum на Kaspi), Kaspi Магазин, Arbuz.kz, Small.\n"
             "Верни 3-7 реальных предложений с точным весом/объёмом упаковки и ценой в тенге."
         )
-        res, sources = await self._call_structured(
-            primary_model=self.settings.gemini_smart_model,
-            system_instruction=sys_prompt,
-            input_data=prompt,
-            schema_cls=OnlinePriceComparison,
-            per_model_timeout=28.0,
-            use_google_search=True,
-            return_sources=True,
-        )
+        res = None
+        sources: list[dict[str, str]] = []
+        grounded = False
+        try:
+            res, sources = await self._call_structured(
+                primary_model=self.settings.gemini_smart_model,
+                system_instruction=sys_prompt,
+                input_data=prompt,
+                schema_cls=OnlinePriceComparison,
+                per_model_timeout=18.0,
+                use_google_search=True,
+                return_sources=True,
+            )
+            grounded = True
+        except Exception as exc:
+            logger.warning("compare_online_prices: Google Search unavailable (%s), falling back to Almaty estimate", exc)
+            fallback_sys = (
+                f"Ты — эксперт по ценам супермаркетов города {city} (Казахстан): Magnum, Small, Arbuz.kz, Kaspi Магазин. "
+                "Сейчас живой веб-поиск временно недоступен, поэтому дай максимально реалистичное ОРИЕНТИРОВОЧНОЕ сравнение "
+                "типичных заводских фасовок этого товара в сетях Алматы (обязательно укажи реальные объёмы/веса вроде 930 мл / 1 л / 180 г / 450 г "
+                "и реальные диапазоны цен в тенге для Алматы). В best_deal_summary честно укажи, что это ориентир и точную акцию лучше проверить по кнопке магазина. "
+                "Поле url оставь пустым."
+            )
+            res = await self._call_structured(
+                primary_model=self.settings.gemini_smart_model,
+                system_instruction=fallback_sys,
+                input_data=prompt,
+                schema_cls=OnlinePriceComparison,
+                per_model_timeout=15.0,
+                use_google_search=False,
+            )
 
         offers_out: list[dict[str, Any]] = []
         for off in res.offers:
@@ -624,6 +649,7 @@ class CulinaryAIService:
             "offers": offers_out,
             "links": build_store_links(full_query),
             "sources": sources[:6],
+            "grounded": grounded,
             "cached": False,
         }
         self.db.set_online_cache(cache_key, payload)
@@ -680,15 +706,37 @@ class CulinaryAIService:
             + "\n".join(f"- {x}" for x in cleaned)
             + "\nВерни найденные акции с ценами в тенге и кратким советом по закупке."
         )
-        res, sources = await self._call_structured(
-            primary_model=self.settings.gemini_smart_model,
-            system_instruction=sys_prompt,
-            input_data=prompt,
-            schema_cls=MagnumPromosResult,
-            per_model_timeout=28.0,
-            use_google_search=True,
-            return_sources=True,
-        )
+        res = None
+        sources: list[dict[str, str]] = []
+        grounded = False
+        try:
+            res, sources = await self._call_structured(
+                primary_model=self.settings.gemini_smart_model,
+                system_instruction=sys_prompt,
+                input_data=prompt,
+                schema_cls=MagnumPromosResult,
+                per_model_timeout=18.0,
+                use_google_search=True,
+                return_sources=True,
+            )
+            grounded = True
+        except Exception as exc:
+            logger.warning("check_magnum_promos: Google Search unavailable (%s), falling back to Almaty shopping tips", exc)
+            fallback_sys = (
+                f"Ты — эксперт по покупкам в сети Magnum ({city}, Казахстан). "
+                "Живой веб-поиск по каталогу временно недоступен (лимит API), поэтому НЕ выдумывай несуществующие скидки с датами. "
+                "Вместо этого для самых показательных фасованных товаров из списка дай ориентировочные регулярные/акционные цены Magnum Алматы "
+                "(в discount_text укажи 'ориентир Magnum Club' или 'проверить в каталоге', valid_until и source_url оставь пустыми), "
+                "а в summary честно укажи, что это ориентир и актуальный каталог скидок открывается по кнопке «Каталог Magnum»."
+            )
+            res = await self._call_structured(
+                primary_model=self.settings.gemini_smart_model,
+                system_instruction=fallback_sys,
+                input_data=prompt,
+                schema_cls=MagnumPromosResult,
+                per_model_timeout=15.0,
+                use_google_search=False,
+            )
 
         promos_out = []
         for p in res.promos:
@@ -715,6 +763,7 @@ class CulinaryAIService:
             "promos": promos_out,
             "catalog_url": "https://magnum.kz/catalog?city=almaty",
             "sources": sources[:6],
+            "grounded": grounded,
             "cached": False,
         }
         self.db.set_online_cache(cache_key, payload)

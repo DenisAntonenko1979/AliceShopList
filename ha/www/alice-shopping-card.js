@@ -1652,6 +1652,7 @@ function renderHistoryTab(card, ctx) {
             promos
               ? `
                 <div class="macro-row">
+                  <span class="macro-pill">${promos.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир Magnum Алматы"}</span>
                   <span class="macro-pill">${escapeHtml(promos.summary || "Готово")}</span>
                   ${promos.cached ? `<span class="who-tag">⚡ из кеша (12ч)</span>` : ""}
                 </div>
@@ -2441,6 +2442,7 @@ function renderModals(card, ctx) {
                     </div>`
                   : `
                     <div class="macro-row">
+                      <span class="macro-pill">${card._priceCompareResult.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир по Алматы"}</span>
                       ${
                         card._priceCompareResult.your_last_price !== null && card._priceCompareResult.your_last_price !== undefined
                           ? `<span class="macro-pill">🏠 Ваша прошлая цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
