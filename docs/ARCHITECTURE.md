@@ -96,7 +96,8 @@ AliceShopList/
     ├── test_parser.py
     ├── test_alice_webhook.py
     ├── test_api_and_db.py
-    └── test_refactoring_and_metrics.py
+    ├── test_refactoring_and_metrics.py
+    └── test_stage2_analytics_and_online.py
 ```
 
 ---
@@ -107,7 +108,7 @@ AliceShopList/
 | :--- | :--- | :--- |
 | `shopping_lists` | Походы / списки покупок | `id`, `household_id` (задел под мульти-семью), `title`, `status` (`active` / `completed`), `created_at`, `completed_at` |
 | `shopping_items` | Позиции внутри списков | `id`, `list_id`, `name`, `normalized_name`, `quantity`, `unit`, `category`, `note`, `price`, `checked`, `added_by`, `source` |
-| `item_catalog` | Единые «Карточки продуктов» | `normalized_name` (UNIQUE), `display_name`, `default_qty`, `default_unit`, `category`, `default_note`, `last_price`, `kcal_100g`, `protein_100g`, `fat_100g`, `carbs_100g`, `aliases_json`, `is_packaged`, `use_count` |
+| `item_catalog` | Единые «Карточки продуктов» | `normalized_name` (UNIQUE), `display_name`, `default_qty`, `default_unit`, `category`, `default_note`, `last_price`, `kcal_100g`, `protein_100g`, `fat_100g`, `carbs_100g`, `aliases_json`, `is_packaged`, `price_mode` (`sku`/`generic`/`market`), `preferred_sku`, `use_count` |
 | `purchase_history` | Журнал всех покупок для аналитики | `id`, `list_id`, `item_id`, `name`, `normalized_name`, `quantity`, `unit`, `category`, `note`, `price`, `store`, `added_by`, `source`, `bought_at` |
 | `recipes` | Избранные рецепты | `id`, `household_id`, `title`, `description`, `servings`, `prep_minutes`, `kcal_per_serving`, `kcal_per_100g`, `protein_g`, `fat_g`, `carbs_g`, `estimated_cost`, `ingredients_json`, `steps_json` |
 | `online_price_cache` | Кеш онлайн-цен и акций (TTL 12 ч) | `cache_key`, `payload_json`, `fetched_at` |
