@@ -480,6 +480,17 @@ class AliceShoppingCard extends HTMLElement {
 
   async _handleSetPriceMode(catalogId, mode, { openPickerFor = null } = {}) {
     if (!catalogId) return;
+    // Для «⭐ Бренд / эталон» сначала открываем выбор бренда и НЕ сохраняем режим, пока пользователь не выберет эталон
+    if (openPickerFor && mode === "sku") {
+      await this._handleCompareOnlinePrice({
+        catalogId,
+        product: openPickerFor.name,
+        note: openPickerFor.note || "",
+        priceMode: "generic",
+        forceRefresh: false,
+      });
+      return;
+    }
     try {
       await this._api("PATCH", `catalog/${catalogId}`, { price_mode: mode });
       const labels = {
@@ -490,15 +501,6 @@ class AliceShoppingCard extends HTMLElement {
       this._showToast(labels[mode] || "Режим обновлён");
       await this._loadState(true);
       await this._loadActiveDeals(true);
-      if (openPickerFor && mode === "sku") {
-        await this._handleCompareOnlinePrice({
-          catalogId,
-          product: openPickerFor.name,
-          note: openPickerFor.note || "",
-          priceMode: "generic",
-          forceRefresh: false,
-        });
-      }
     } catch (err) {
       this._showToast("Не удалось обновить режим товара");
     }
@@ -1059,6 +1061,12 @@ class AliceShoppingCard extends HTMLElement {
         e.stopPropagation();
         this._handlePickSku(Number(el.dataset.pickSkuCat), el.dataset.pickSkuTitle || "");
       });
+    });
+    root.querySelector("#manual-sku-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const cid = Number(e.target.dataset.skuCat);
+      const val = e.target.querySelector('[name="manual_sku"]')?.value?.trim() || "";
+      if (cid && val) this._handlePickSku(cid, val);
     });
     root.querySelectorAll("[data-compare-cat]").forEach((el) => {
       el.addEventListener("click", (e) => {

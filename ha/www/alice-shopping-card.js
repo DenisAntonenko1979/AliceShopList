@@ -2700,6 +2700,17 @@ function renderModals(card, ctx) {
                         .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
                         .join("")}
                     </div>
+                    ${
+                      card._priceCompareResult.catalog_id
+                        ? `<form id="manual-sku-form" data-sku-cat="${card._priceCompareResult.catalog_id}" style="margin-top:6px">
+                            <div class="section-label">Или задать свой эталон (бренд/сорт) вручную:</div>
+                            <div class="quick-row">
+                              <input name="manual_sku" type="text" placeholder="Например: Пельмени Барон Говядина 800 г" value="${escapeHtml(card._priceCompareResult.preferred_sku || "")}" style="flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid var(--divider-color, rgba(128,128,128,0.3));background:var(--primary-background-color, #f5f5f5);color:var(--primary-text-color, #212121);font-size:13px" />
+                              <button class="btn-sku-pick" type="submit" style="padding:8px 11px;font-size:12px">⭐ Сохранить</button>
+                            </div>
+                          </form>`
+                        : ""
+                    }
                     <div class="modal-actions">
                       <button id="btn-refresh-compare" class="btn-ghost" type="button">🔄 Свежий поиск</button>
                       <button id="btn-close-compare-ok" class="btn-primary" type="button">Готово</button>
@@ -3206,6 +3217,17 @@ class AliceShoppingCard extends HTMLElement {
 
   async _handleSetPriceMode(catalogId, mode, { openPickerFor = null } = {}) {
     if (!catalogId) return;
+    // Для «⭐ Бренд / эталон» сначала открываем выбор бренда и НЕ сохраняем режим, пока пользователь не выберет эталон
+    if (openPickerFor && mode === "sku") {
+      await this._handleCompareOnlinePrice({
+        catalogId,
+        product: openPickerFor.name,
+        note: openPickerFor.note || "",
+        priceMode: "generic",
+        forceRefresh: false,
+      });
+      return;
+    }
     try {
       await this._api("PATCH", `catalog/${catalogId}`, { price_mode: mode });
       const labels = {
@@ -3216,15 +3238,6 @@ class AliceShoppingCard extends HTMLElement {
       this._showToast(labels[mode] || "Режим обновлён");
       await this._loadState(true);
       await this._loadActiveDeals(true);
-      if (openPickerFor && mode === "sku") {
-        await this._handleCompareOnlinePrice({
-          catalogId,
-          product: openPickerFor.name,
-          note: openPickerFor.note || "",
-          priceMode: "generic",
-          forceRefresh: false,
-        });
-      }
     } catch (err) {
       this._showToast("Не удалось обновить режим товара");
     }
@@ -3785,6 +3798,12 @@ class AliceShoppingCard extends HTMLElement {
         e.stopPropagation();
         this._handlePickSku(Number(el.dataset.pickSkuCat), el.dataset.pickSkuTitle || "");
       });
+    });
+    root.querySelector("#manual-sku-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const cid = Number(e.target.dataset.skuCat);
+      const val = e.target.querySelector('[name="manual_sku"]')?.value?.trim() || "";
+      if (cid && val) this._handlePickSku(cid, val);
     });
     root.querySelectorAll("[data-compare-cat]").forEach((el) => {
       el.addEventListener("click", (e) => {
