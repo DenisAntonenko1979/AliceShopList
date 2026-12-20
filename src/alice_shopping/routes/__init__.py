@@ -1,0 +1,7 @@
+from __future__ import annotations
+
+from .catalog_history import router as catalog_history_router
+from .culinary import router as culinary_router
+from .shopping import router as shopping_router
+
+__all__ = ["shopping_router", "catalog_history_router", "culinary_router"]

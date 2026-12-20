@@ -1,0 +1,382 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any
+
+from ..categories import guess_category, normalize_category
+from .matching import display_capitalize, is_typo_match, normalize_name, stem_ru, utc_now_iso
+
+
+class CatalogRepoMixin:
+    """Справочник «Карточки продуктов»: синонимы, матчинг опечаток, КБЖУ и слияние дубликатов."""
+
+    @classmethod
+    def _row_to_catalog(cls, row: sqlite3.Row) -> dict[str, Any]:
+        qty = float(row["default_qty"])
+        qty_clean: int | float = int(qty) if qty.is_integer() else round(qty, 3)
+        keys = row.keys()
+        return {
+            "id": int(row["id"]),
+            "normalized_name": str(row["normalized_name"]),
+            "display_name": str(row["display_name"]),
+            "default_qty": qty_clean,
+            "default_unit": str(row["default_unit"]),
+            "category": str(row["category"]),
+            "default_note": str(row["default_note"]),
+            "last_price": cls._clean_price(row["last_price"]) if "last_price" in keys else None,
+            "kcal_100g": int(row["kcal_100g"]) if ("kcal_100g" in keys and row["kcal_100g"] is not None) else None,
+            "protein_100g": float(row["protein_100g"]) if ("protein_100g" in keys and row["protein_100g"] is not None) else None,
+            "fat_100g": float(row["fat_100g"]) if ("fat_100g" in keys and row["fat_100g"] is not None) else None,
+            "carbs_100g": float(row["carbs_100g"]) if ("carbs_100g" in keys and row["carbs_100g"] is not None) else None,
+            "aliases": json.loads(row["aliases_json"] or "[]") if "aliases_json" in keys else [],
+            "is_packaged": bool(row["is_packaged"]) if "is_packaged" in keys else False,
+            "use_count": int(row["use_count"]),
+            "last_used_at": str(row["last_used_at"]),
+        }
+
+    def find_catalog_entry(self, name: str) -> dict[str, Any] | None:
+        norm = normalize_name(name)
+        if not norm:
+            return None
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM item_catalog WHERE normalized_name = ?", (norm,)
+            ).fetchone()
+            if row:
+                return self._row_to_catalog(row)
+
+            rows = self._conn.execute(
+                "SELECT * FROM item_catalog ORDER BY use_count DESC, id ASC LIMIT 500"
+            ).fetchall()
+
+            for r in rows:
+                aliases = json.loads(r["aliases_json"] or "[]") if "aliases_json" in r.keys() else []
+                if any(normalize_name(a) == norm for a in aliases):
+                    return self._row_to_catalog(r)
+
+            for r in rows:
+                if stem_ru(norm) == stem_ru(r["normalized_name"]) and len(norm.split()) == len(r["normalized_name"].split()):
+                    return self._row_to_catalog(r)
+
+            for r in rows:
+                if is_typo_match(norm, r["normalized_name"]):
+                    return self._row_to_catalog(r)
+                aliases = json.loads(r["aliases_json"] or "[]") if "aliases_json" in r.keys() else []
+                if any(is_typo_match(norm, a) for a in aliases):
+                    return self._row_to_catalog(r)
+            return None
+
+    def list_all_catalog(self, query: str = "", limit: int = 200) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM item_catalog ORDER BY use_count DESC, display_name ASC LIMIT ?",
+                (limit * 2 if query else limit,),
+            ).fetchall()
+            entries = [self._row_to_catalog(r) for r in rows]
+            q = normalize_name(query)
+            if not q:
+                return entries[:limit]
+            scored: list[tuple[int, dict[str, Any]]] = []
+            for e in entries:
+                dn = e["normalized_name"]
+                aliases_norm = [normalize_name(a) for a in e.get("aliases", [])]
+                if dn.startswith(q):
+                    scored.append((0, e))
+                elif q in dn or any(q in a for a in aliases_norm):
+                    scored.append((1, e))
+                elif is_typo_match(q, dn) or any(is_typo_match(q, a) for a in aliases_norm):
+                    scored.append((2, e))
+            scored.sort(key=lambda x: (x[0], -x[1]["use_count"], x[1]["display_name"]))
+            return [e for _, e in scored[:limit]]
+
+    def get_catalog_entry(self, entry_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM item_catalog WHERE id = ?", (entry_id,)).fetchone()
+            return self._row_to_catalog(row) if row else None
+
+    def _upsert_catalog(
+        self,
+        *,
+        name: str,
+        quantity: float,
+        unit: str,
+        category: str,
+        note: str,
+        increment_use: bool = True,
+    ) -> None:
+        norm = normalize_name(name)
+        if not norm:
+            return
+        now = utc_now_iso()
+        existing = self._conn.execute(
+            "SELECT * FROM item_catalog WHERE normalized_name = ?", (norm,)
+        ).fetchone()
+        if existing:
+            new_count = int(existing["use_count"]) + (1 if increment_use else 0)
+            self._conn.execute(
+                """
+                UPDATE item_catalog
+                SET display_name = ?,
+                    default_qty = ?,
+                    default_unit = ?,
+                    category = ?,
+                    default_note = ?,
+                    use_count = ?,
+                    last_used_at = ?
+                WHERE id = ?
+                """,
+                (display_capitalize(name), quantity, unit, category, note, new_count, now, existing["id"]),
+            )
+        else:
+            self._conn.execute(
+                """
+                INSERT INTO item_catalog
+                    (normalized_name, display_name, default_qty, default_unit, category, default_note, use_count, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (norm, display_capitalize(name), quantity, unit, category, note, now),
+            )
+
+    def update_catalog_entry(
+        self,
+        entry_id: int,
+        *,
+        display_name: str | None = None,
+        default_qty: float | None = None,
+        default_unit: str | None = None,
+        category: str | None = None,
+        default_note: str | None = None,
+        aliases: list[str] | None = None,
+        is_packaged: bool | None = None,
+        last_price: float | None = None,
+        clear_price: bool = False,
+    ) -> dict[str, Any] | None:
+        with self._lock:
+            existing = self.get_catalog_entry(entry_id)
+            if not existing:
+                return None
+
+            old_norm = existing["normalized_name"]
+            new_display = display_capitalize(display_name) if (display_name and display_name.strip()) else existing["display_name"]
+            new_norm = normalize_name(new_display)
+
+            conflict = self._conn.execute(
+                "SELECT id FROM item_catalog WHERE normalized_name = ? AND id != ?",
+                (new_norm, entry_id),
+            ).fetchone()
+            if conflict:
+                return self.merge_catalog_entries(entry_id, int(conflict["id"]))
+
+            new_qty = float(default_qty) if (default_qty is not None and default_qty > 0) else float(existing["default_qty"])
+            new_unit = default_unit.strip() if (default_unit and default_unit.strip()) else existing["default_unit"]
+            new_cat = normalize_category(category) if category is not None else existing["category"]
+            new_note = default_note.strip() if default_note is not None else existing["default_note"]
+            new_pack = int(is_packaged) if is_packaged is not None else (1 if existing["is_packaged"] else 0)
+            new_price = None if clear_price else (float(last_price) if last_price is not None else existing["last_price"])
+
+            clean_aliases: list[str] = []
+            raw_aliases = aliases if aliases is not None else existing["aliases"]
+            seen_a = {new_norm}
+            for a in raw_aliases:
+                na = normalize_name(a)
+                if na and na not in seen_a:
+                    seen_a.add(na)
+                    clean_aliases.append(a.strip())
+            if old_norm != new_norm and old_norm not in seen_a:
+                clean_aliases.append(existing["display_name"].lower())
+
+            self._conn.execute(
+                """
+                UPDATE item_catalog
+                SET normalized_name = ?, display_name = ?, default_qty = ?, default_unit = ?,
+                    category = ?, default_note = ?, aliases_json = ?, is_packaged = ?, last_price = ?
+                WHERE id = ?
+                """,
+                (
+                    new_norm,
+                    new_display,
+                    new_qty,
+                    new_unit,
+                    new_cat,
+                    new_note,
+                    json.dumps(clean_aliases, ensure_ascii=False),
+                    new_pack,
+                    new_price,
+                    entry_id,
+                ),
+            )
+
+            if old_norm != new_norm or new_display != existing["display_name"]:
+                self._conn.execute(
+                    "UPDATE shopping_items SET name = ?, normalized_name = ?, category = ? WHERE normalized_name = ?",
+                    (new_display, new_norm, new_cat, old_norm),
+                )
+                self._conn.execute(
+                    "UPDATE purchase_history SET name = ?, normalized_name = ?, category = ? WHERE normalized_name = ?",
+                    (new_display, new_norm, new_cat, old_norm),
+                )
+            elif new_cat != existing["category"]:
+                self._conn.execute(
+                    "UPDATE shopping_items SET category = ? WHERE normalized_name = ?",
+                    (new_cat, new_norm),
+                )
+                self._conn.execute(
+                    "UPDATE purchase_history SET category = ? WHERE normalized_name = ?",
+                    (new_cat, new_norm),
+                )
+
+            self._bump_version()
+            self._conn.commit()
+            return self.get_catalog_entry(entry_id)
+
+    def merge_catalog_entries(self, source_id: int, target_id: int) -> dict[str, Any] | None:
+        if source_id == target_id:
+            return self.get_catalog_entry(target_id)
+        with self._lock:
+            src = self.get_catalog_entry(source_id)
+            dst = self.get_catalog_entry(target_id)
+            if not src or not dst:
+                return None
+
+            dst_norm = dst["normalized_name"]
+            src_norm = src["normalized_name"]
+
+            merged_aliases: list[str] = []
+            seen = {dst_norm}
+            for a in [*dst["aliases"], src["display_name"].lower(), *src["aliases"]]:
+                na = normalize_name(a)
+                if na and na not in seen:
+                    seen.add(na)
+                    merged_aliases.append(a.strip())
+
+            self._conn.execute(
+                """
+                UPDATE item_catalog
+                SET aliases_json = ?, use_count = ?, last_price = ?,
+                    kcal_100g = ?, protein_100g = ?, fat_100g = ?, carbs_100g = ?
+                WHERE id = ?
+                """,
+                (
+                    json.dumps(merged_aliases, ensure_ascii=False),
+                    int(dst["use_count"]) + int(src["use_count"]),
+                    dst["last_price"] if dst["last_price"] is not None else src["last_price"],
+                    dst["kcal_100g"] if dst["kcal_100g"] is not None else src["kcal_100g"],
+                    dst["protein_100g"] if dst["protein_100g"] is not None else src["protein_100g"],
+                    dst["fat_100g"] if dst["fat_100g"] is not None else src["fat_100g"],
+                    dst["carbs_100g"] if dst["carbs_100g"] is not None else src["carbs_100g"],
+                    target_id,
+                ),
+            )
+
+            src_items = self._conn.execute(
+                "SELECT * FROM shopping_items WHERE normalized_name = ?", (src_norm,)
+            ).fetchall()
+            for si in src_items:
+                dup = self._conn.execute(
+                    "SELECT * FROM shopping_items WHERE list_id = ? AND normalized_name = ? AND checked = ? AND id != ? LIMIT 1",
+                    (si["list_id"], dst_norm, si["checked"], si["id"]),
+                ).fetchone()
+                if dup and si["unit"] == dup["unit"] and int(si["checked"]) == 0:
+                    self._conn.execute(
+                        "UPDATE shopping_items SET quantity = ? WHERE id = ?",
+                        (float(dup["quantity"]) + float(si["quantity"]), dup["id"]),
+                    )
+                    self._conn.execute("DELETE FROM shopping_items WHERE id = ?", (si["id"],))
+                else:
+                    self._conn.execute(
+                        "UPDATE shopping_items SET name = ?, normalized_name = ?, category = ? WHERE id = ?",
+                        (dst["display_name"], dst_norm, dst["category"], si["id"]),
+                    )
+
+            self._conn.execute(
+                "UPDATE purchase_history SET name = ?, normalized_name = ?, category = ? WHERE normalized_name = ?",
+                (dst["display_name"], dst_norm, dst["category"], src_norm),
+            )
+            self._conn.execute("DELETE FROM item_catalog WHERE id = ?", (source_id,))
+            self._bump_version()
+            self._conn.commit()
+            return self.get_catalog_entry(target_id)
+
+    def list_frequent_catalog(
+        self,
+        limit: int = 16,
+        exclude_active: bool = True,
+        *,
+        list_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM item_catalog ORDER BY use_count DESC, last_used_at DESC LIMIT ?",
+                (limit * 2,),
+            ).fetchall()
+            active_norms: set[str] = set()
+            if exclude_active:
+                target_id = list_id if list_id is not None else self.get_active_list()["id"]
+                active_rows = self._conn.execute(
+                    "SELECT normalized_name FROM shopping_items WHERE list_id = ? AND checked = 0",
+                    (target_id,),
+                ).fetchall()
+                active_norms = {str(r["normalized_name"]) for r in active_rows}
+
+            result = []
+            for r in rows:
+                entry = self._row_to_catalog(r)
+                if exclude_active and entry["normalized_name"] in active_norms:
+                    continue
+                result.append(entry)
+                if len(result) >= limit:
+                    break
+            return result
+
+    def delete_catalog_entry(self, entry_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM item_catalog WHERE id = ?", (entry_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def save_catalog_nutrition(
+        self,
+        *,
+        name: str,
+        kcal_100g: int,
+        protein_100g: float,
+        fat_100g: float,
+        carbs_100g: float,
+    ) -> None:
+        norm = normalize_name(name)
+        if not norm:
+            return
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT id FROM item_catalog WHERE normalized_name = ?", (norm,)
+            ).fetchone()
+            if existing:
+                self._conn.execute(
+                    """
+                    UPDATE item_catalog
+                    SET kcal_100g = ?, protein_100g = ?, fat_100g = ?, carbs_100g = ?
+                    WHERE id = ?
+                    """,
+                    (kcal_100g, protein_100g, fat_100g, carbs_100g, existing["id"]),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO item_catalog
+                        (normalized_name, display_name, default_qty, default_unit, category, default_note,
+                         kcal_100g, protein_100g, fat_100g, carbs_100g, use_count, last_used_at)
+                    VALUES (?, ?, 1, 'шт', ?, '', ?, ?, ?, ?, 0, ?)
+                    """,
+                    (
+                        norm,
+                        display_capitalize(name),
+                        guess_category(name),
+                        kcal_100g,
+                        protein_100g,
+                        fat_100g,
+                        carbs_100g,
+                        utc_now_iso(),
+                    ),
+                )
+            self._conn.commit()

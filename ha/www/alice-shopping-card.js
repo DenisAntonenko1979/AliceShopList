@@ -1,8 +1,11 @@
 /* Alice Shopping Card — нативный дашборд списка покупок «Купить пожрать» для Home Assistant.
- * Работает дома и в магазине через Nabu Casa (через прокси custom_components/alice_shopping).
+ * АВТОСБОРКА: редактируйте исходники в frontend/ и запускайте `python scripts/build_card.py`.
  */
+(() => {
+  "use strict";
 
-const CARD_VERSION = "1.5.0";
+// ==================== frontend/utils.js ====================
+const CARD_VERSION = "2.0.0";
 
 function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {
   return new Promise((resolve, reject) => {
@@ -63,7 +66,11 @@ function formatLocalDay(isoStr) {
     const key = (dt) => `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`;
     if (key(d) === key(today)) return "Сегодня";
     if (key(d) === key(yesterday)) return "Вчера";
-    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: d.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
+    return d.toLocaleDateString("ru-RU", {
+      day: "numeric",
+      month: "long",
+      year: d.getFullYear() !== today.getFullYear() ? "numeric" : undefined,
+    });
   } catch {
     return isoStr.slice(0, 10);
   }
@@ -87,6 +94,1913 @@ function stepForUnit(unit, currentQty) {
   return 1;
 }
 
+// ==================== frontend/styles.js ====================
+const CARD_STYLES = `
+  :host {
+    display: block;
+    font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif);
+    color: var(--primary-text-color, #212121);
+    box-sizing: border-box;
+  }
+  * { box-sizing: border-box; }
+  .wrap {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 12px 12px 64px;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .header-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .title {
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+  }
+  .count-badge {
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    font-size: 13px;
+    font-weight: 700;
+    padding: 3px 10px;
+    border-radius: 999px;
+  }
+  .header-actions {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .btn-ghost {
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color, #212121);
+    padding: 7px 11px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .btn-ghost:active { transform: scale(0.97); }
+  .quick-card {
+    background: var(--card-background-color, #fff);
+    border-radius: 16px;
+    padding: 12px;
+    box-shadow: var(--ha-card-box-shadow, 0 2px 8px rgba(0,0,0,0.06));
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
+    margin-bottom: 14px;
+  }
+  .quick-row {
+    display: flex;
+    gap: 8px;
+  }
+  #quick-input {
+    flex: 1;
+    min-width: 0;
+    padding: 11px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 15px;
+    outline: none;
+  }
+  #quick-input:focus {
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .btn-primary {
+    border: none;
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    padding: 11px 16px;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .btn-primary:disabled { opacity: 0.6; }
+  .voice-hint {
+    margin-top: 7px;
+    font-size: 12px;
+    color: var(--secondary-text-color, #757575);
+  }
+  .error-banner {
+    background: rgba(244, 67, 54, 0.12);
+    color: #e53935;
+    border: 1px solid rgba(244, 67, 54, 0.3);
+    padding: 10px 14px;
+    border-radius: 12px;
+    margin-bottom: 12px;
+    font-size: 13px;
+  }
+  .frequent-bar {
+    margin-bottom: 14px;
+  }
+  .section-label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--secondary-text-color, #757575);
+    margin-bottom: 7px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: 999px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color, #212121);
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .chip:active { transform: scale(0.96); }
+  .chip-qty {
+    font-size: 11px;
+    color: var(--secondary-text-color, #757575);
+  }
+  .cat-group {
+    background: var(--card-background-color, #fff);
+    border-radius: 16px;
+    margin-bottom: 12px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
+    overflow: hidden;
+    box-shadow: var(--ha-card-box-shadow, 0 2px 6px rgba(0,0,0,0.04));
+  }
+  .cat-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px;
+    background: rgba(128, 128, 128, 0.07);
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+  }
+  .cat-title {
+    font-size: 14px;
+    font-weight: 700;
+  }
+  .cat-badge {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--secondary-text-color, #757575);
+  }
+  .item-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .item-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.12));
+  }
+  .item-row:last-child { border-bottom: none; }
+  .item-row.is-checked { opacity: 0.58; }
+  .item-row.is-checked .item-name { text-decoration: line-through; }
+  .check-btn {
+    background: none;
+    border: none;
+    padding: 4px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .check-circle {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 2px solid var(--primary-color, #03a9f4);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 14px;
+    font-weight: 700;
+    color: #fff;
+  }
+  .check-circle.checked {
+    background: #43a047;
+    border-color: #43a047;
+  }
+  .item-main {
+    flex: 1;
+    min-width: 0;
+    cursor: pointer;
+    padding: 2px 0;
+  }
+  .item-name {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.25;
+    word-break: break-word;
+  }
+  .item-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 3px;
+  }
+  .note-pill {
+    font-size: 12px;
+    padding: 1px 7px;
+    border-radius: 6px;
+    background: rgba(3, 169, 244, 0.12);
+    color: var(--primary-color, #0288d1);
+  }
+  .who-tag {
+    font-size: 11px;
+    color: var(--secondary-text-color, #888);
+  }
+  .stepper {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .step-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 9px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .step-btn:active { transform: scale(0.92); }
+  .qty-pill {
+    min-width: 58px;
+    padding: 6px 8px;
+    border-radius: 9px;
+    border: 1px solid transparent;
+    background: rgba(128, 128, 128, 0.1);
+    color: var(--primary-text-color, #212121);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    text-align: center;
+  }
+  .qty-readonly {
+    font-size: 13px;
+    color: var(--secondary-text-color, #888);
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .bought-price-tag {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 7px;
+    background: rgba(67, 160, 71, 0.14);
+    color: #2e7d32;
+  }
+  .empty-state {
+    text-align: center;
+    padding: 42px 18px;
+    background: var(--card-background-color, #fff);
+    border-radius: 16px;
+    border: 1px dashed var(--divider-color, rgba(128,128,128,0.35));
+    margin-bottom: 14px;
+  }
+  .empty-icon { font-size: 40px; margin-bottom: 8px; }
+  .empty-title { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+  .empty-sub { font-size: 13px; color: var(--secondary-text-color, #757575); }
+  .checked-section {
+    margin-top: 18px;
+  }
+  .checked-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .checked-toggle {
+    background: none;
+    border: none;
+    color: var(--secondary-text-color, #757575);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    padding: 4px 2px;
+  }
+  .btn-danger-ghost {
+    background: none;
+    border: 1px solid rgba(229, 57, 53, 0.35);
+    color: #e53935;
+    padding: 5px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .checked-list {
+    background: var(--card-background-color, #fff);
+    border-radius: 14px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.16));
+    overflow: hidden;
+  }
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    z-index: 999;
+    padding: 12px;
+  }
+  @media (min-width: 600px) {
+    .modal-backdrop { align-items: center; }
+  }
+  .modal {
+    width: 100%;
+    max-width: 460px;
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color, #212121);
+    border-radius: 18px;
+    box-shadow: 0 12px 36px rgba(0,0,0,0.35);
+    overflow: hidden;
+  }
+  .modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 16px;
+    font-size: 16px;
+    font-weight: 700;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+  }
+  .icon-btn {
+    background: none;
+    border: none;
+    font-size: 18px;
+    color: var(--secondary-text-color, #757575);
+    cursor: pointer;
+    padding: 4px 8px;
+  }
+  .modal-body {
+    padding: 14px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--secondary-text-color, #757575);
+  }
+  .field input, .field select {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 15px;
+  }
+  .row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+  .unit-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: -4px;
+  }
+  .unit-chip {
+    padding: 5px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .unit-chip.active {
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .modal-hint {
+    font-size: 12px;
+    color: var(--secondary-text-color, #757575);
+  }
+  .modal-actions {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 4px;
+  }
+  .btn-danger {
+    border: none;
+    background: rgba(229, 57, 53, 0.14);
+    color: #e53935;
+    padding: 11px 14px;
+    border-radius: 12px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(30, 30, 30, 0.92);
+    color: #fff;
+    padding: 10px 18px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    z-index: 1000;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+  }
+  .tabs {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+    background: rgba(128, 128, 128, 0.12);
+    padding: 4px;
+    border-radius: 13px;
+    margin-bottom: 14px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--secondary-text-color, #757575);
+    padding: 9px 6px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .tab-btn.active {
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color, #212121);
+    box-shadow: 0 1px 4px rgba(0,0,0,0.12);
+  }
+  .period-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .period-pills {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .period-pill {
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color, #212121);
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .period-pill.active {
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .kpi-card {
+    background: var(--card-background-color, #fff);
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
+    border-radius: 14px;
+    padding: 12px 10px;
+    text-align: center;
+  }
+  .kpi-card.accent {
+    border-color: rgba(3, 169, 244, 0.35);
+    background: rgba(3, 169, 244, 0.06);
+  }
+  .kpi-val {
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1.2;
+  }
+  .kpi-lbl {
+    font-size: 11px;
+    color: var(--secondary-text-color, #757575);
+    margin-top: 4px;
+  }
+  .stats-body {
+    padding: 10px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .bar-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .bar-top {
+    display: flex;
+    justify-content: space-between;
+    font-size: 13px;
+    gap: 8px;
+  }
+  .bar-nums {
+    color: var(--secondary-text-color, #757575);
+    white-space: nowrap;
+  }
+  .bar-track {
+    height: 7px;
+    background: rgba(128, 128, 128, 0.14);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    background: var(--primary-color, #03a9f4);
+    border-radius: 999px;
+  }
+  .rank-num {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: rgba(128,128,128,0.14);
+    font-size: 12px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .spent-pill {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--primary-color, #0288d1);
+    white-space: nowrap;
+  }
+  .hist-qty {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--secondary-text-color, #757575);
+    margin-left: 4px;
+  }
+  .price-btn {
+    border: 1px dashed var(--divider-color, rgba(128,128,128,0.4));
+    background: transparent;
+    color: var(--secondary-text-color, #757575);
+    padding: 6px 10px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .price-btn.has-price {
+    border-style: solid;
+    border-color: rgba(67, 160, 71, 0.4);
+    background: rgba(67, 160, 71, 0.1);
+    color: #2e7d32;
+  }
+  .del-mini {
+    border: none;
+    background: none;
+    color: var(--secondary-text-color, #999);
+    font-size: 18px;
+    padding: 4px 6px;
+    cursor: pointer;
+  }
+  .list-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .list-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .list-current-name {
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .list-pill {
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--card-background-color, #fff);
+    color: var(--primary-text-color, #212121);
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .list-pill.active {
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .icon-mini {
+    border: none;
+    background: none;
+    font-size: 14px;
+    cursor: pointer;
+    padding: 3px 5px;
+  }
+  .btn-new-list {
+    border: 1px solid var(--primary-color, #03a9f4);
+    background: rgba(3, 169, 244, 0.08);
+    color: var(--primary-color, #0288d1);
+    padding: 6px 12px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .done-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: rgba(67, 160, 71, 0.12);
+    border: 1px solid rgba(67, 160, 71, 0.35);
+    border-radius: 14px;
+    padding: 12px 14px;
+    margin-bottom: 12px;
+    font-size: 14px;
+  }
+  .done-sub {
+    font-size: 12px;
+    color: var(--secondary-text-color, #666);
+    margin-top: 3px;
+  }
+  .check-opt {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  .check-opt input { margin-top: 2px; }
+  .trip-wrap {
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.12));
+  }
+  .trip-wrap:last-child { border-bottom: none; }
+  .trip-row {
+    width: 100%;
+    border: none;
+    background: transparent;
+    color: inherit;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 14px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .trip-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .trip-arrow {
+    font-size: 13px;
+    color: var(--secondary-text-color, #757575);
+  }
+  .trip-items {
+    background: rgba(128, 128, 128, 0.05);
+    padding: 6px 14px 10px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .trip-item-line {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .trip-item-price {
+    font-weight: 600;
+    color: var(--secondary-text-color, #757575);
+    white-space: nowrap;
+  }
+  .compact-select {
+    padding: 10px 8px;
+    border-radius: 12px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 13px;
+  }
+  .menu-body {
+    padding: 12px 14px 14px;
+  }
+  .menu-desc {
+    font-size: 13px;
+    color: var(--secondary-text-color, #666);
+    line-height: 1.4;
+    margin-bottom: 8px;
+  }
+  .macro-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .macro-pill {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 8px;
+    background: rgba(3, 169, 244, 0.1);
+    color: var(--primary-color, #0288d1);
+  }
+  .ing-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin-bottom: 12px;
+  }
+  .ing-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .ing-row input { margin-top: 3px; }
+  .menu-actions {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .steps-box, .dish-card {
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+    border-radius: 11px;
+    padding: 8px 11px;
+    margin-bottom: 8px;
+  }
+  .steps-box summary, .dish-card summary {
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .steps-list {
+    margin: 8px 0 2px;
+    padding-left: 18px;
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .steps-list li { margin-bottom: 5px; }
+  .dish-inner { padding-top: 8px; }
+  .rcpt-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+  }
+  .rcpt-main { flex: 1; min-width: 0; }
+  .rcpt-name { font-size: 14px; font-weight: 600; }
+  .rcpt-match { font-size: 11px; color: #2e7d32; font-weight: 600; }
+  .rcpt-price {
+    width: 78px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.35));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 13px;
+    font-weight: 700;
+    text-align: right;
+  }
+  .suggest-box {
+    display: none;
+    flex-direction: column;
+    margin-top: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+    border-radius: 12px;
+    overflow: hidden;
+    background: var(--primary-background-color, #fafafa);
+  }
+  .suggest-item {
+    border: none;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+    background: transparent;
+    color: var(--primary-text-color, #212121);
+    padding: 9px 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .suggest-item:last-child { border-bottom: none; }
+`;
+
+// ==================== frontend/views/list_view.js ====================
+function renderListTab(card, ctx) {
+  const { title, categories, frequent, unchecked, checked, currentList, activeLists, currency } = ctx;
+
+  const listBarHtml = currentList
+    ? `<div class="list-bar">
+        <div class="list-bar-left">
+          ${
+            activeLists.length > 1
+              ? activeLists
+                  .map(
+                    (l) =>
+                      `<button class="list-pill ${l.id === currentList.id ? "active" : ""}" data-select-list="${l.id}">📋 ${escapeHtml(l.title)} (${l.unchecked_count})</button>`
+                  )
+                  .join("")
+              : `<span class="list-current-name">📋 ${escapeHtml(currentList.title)}</span>`
+          }
+          <button id="btn-rename-list" class="icon-mini" title="Переименовать список">✏️</button>
+        </div>
+        <button class="btn-new-list" data-open-new-list="1">➕ Новый список</button>
+      </div>`
+    : "";
+
+  const allDoneBannerHtml =
+    unchecked.length === 0 && checked.length > 0
+      ? `<div class="done-banner">
+          <div>
+            <b>🎉 Поход завершён!</b>
+            ${currentList?.total_spent > 0 ? ` Итого: <b>${escapeHtml(formatMoney(currentList.total_spent, currency))}</b>.` : ""}
+            <div class="done-sub">При следующем добавлении товара (через Алису или тут) автоматически откроется чистый новый список, а этот уйдёт в архив чеков.</div>
+          </div>
+          <button class="btn-primary" data-open-new-list="1">➕ Новый список</button>
+        </div>`
+      : "";
+
+  const grouped = [];
+  for (const cat of categories) {
+    const catItems = unchecked.filter((i) => i.category === cat.id);
+    if (catItems.length > 0) {
+      grouped.push({ cat, items: catItems });
+    }
+  }
+
+  const activeHtml = grouped.length
+    ? grouped
+        .map(
+          ({ cat, items: catItems }) => `
+      <section class="cat-group">
+        <div class="cat-header">
+          <span class="cat-title">${escapeHtml(cat.emoji)} ${escapeHtml(cat.name)}</span>
+          <span class="cat-badge">${catItems.length}</span>
+        </div>
+        <div class="item-list">
+          ${catItems
+            .map(
+              (it) => `
+            <div class="item-row">
+              <button class="check-btn" data-toggle-id="${it.id}" title="Отметить купленным" aria-label="Куплено">
+                <span class="check-circle"></span>
+              </button>
+              <div class="item-main" data-edit-id="${it.id}">
+                <div class="item-name">${escapeHtml(it.name)}</div>
+                <div class="item-meta">
+                  ${it.note ? `<span class="note-pill">${escapeHtml(it.note)}</span>` : ""}
+                  <span class="who-tag">${it.source === "alice" ? "🎙️" : "👤"} ${escapeHtml(it.added_by)}</span>
+                </div>
+              </div>
+              <div class="stepper">
+                <button class="step-btn" data-dec-id="${it.id}" aria-label="Уменьшить">−</button>
+                <button class="qty-pill" data-edit-id="${it.id}" title="Нажмите для правки деталей">
+                  ${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}
+                </button>
+                <button class="step-btn" data-inc-id="${it.id}" aria-label="Увеличить">+</button>
+              </div>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      </section>
+    `
+        )
+        .join("")
+    : checked.length > 0
+    ? ""
+    : `<div class="empty-state">
+        <div class="empty-icon">🛒</div>
+        <div class="empty-title">Список пуст — готов к покупкам!</div>
+        <div class="empty-sub">Скажите: «Алиса, попроси ${escapeHtml(card._state?.skill_name || title)} добавить хлеб и два литра молока»</div>
+      </div>`;
+
+  const frequentHtml = frequent.length
+    ? `<section class="frequent-bar">
+        <div class="section-label">⚡ Часто берём (в 1 тап)</div>
+        <div class="chips">
+          ${frequent
+            .map((f) => {
+              const cat = categories.find((c) => c.id === f.category);
+              return `<button class="chip" data-catalog-id="${f.id}">
+                <span>+ ${escapeHtml(cat?.emoji || "")} ${escapeHtml(f.display_name)}</span>
+                <span class="chip-qty">${escapeHtml(formatQtyNum(f.default_qty))} ${escapeHtml(f.default_unit)}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>
+      </section>`
+    : "";
+
+  const checkedHtml = checked.length
+    ? `<section class="checked-section">
+        <div class="checked-header">
+          <button id="toggle-checked" class="checked-toggle">
+            ${card._showChecked ? "▾" : "▸"} ✅ Куплено (${checked.length})
+          </button>
+          <button id="btn-clear-checked" class="btn-danger-ghost">🧹 Очистить купленное</button>
+        </div>
+        ${
+          card._showChecked
+            ? `<div class="item-list checked-list">
+              ${checked
+                .map(
+                  (it) => `
+                <div class="item-row is-checked">
+                  <button class="check-btn" data-toggle-id="${it.id}" title="Вернуть в список">
+                    <span class="check-circle checked">✓</span>
+                  </button>
+                  <div class="item-main" data-edit-id="${it.id}">
+                    <div class="item-name">${escapeHtml(it.name)}</div>
+                    ${it.note ? `<div class="item-meta"><span class="note-pill">${escapeHtml(it.note)}</span></div>` : ""}
+                  </div>
+                  <div class="qty-readonly">
+                    ${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}
+                    ${it.price !== null && it.price !== undefined ? `<span class="bought-price-tag">${escapeHtml(formatMoney(it.price, card._state?.currency || "₸"))}</span>` : ""}
+                  </div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>`
+            : ""
+        }
+      </section>`
+    : "";
+
+  return `
+    ${listBarHtml}
+    ${allDoneBannerHtml}
+    <div class="quick-card">
+      <div class="quick-row">
+        <input
+          id="quick-input"
+          type="text"
+          placeholder="Добавить: хлеб, 2 л молока, сыр 300 г..."
+          value="${escapeHtml(card._quickText)}"
+          autocomplete="off"
+        />
+        <button id="quick-btn" class="btn-primary" ${card._busy ? "disabled" : ""}>
+          ${card._busy ? "..." : "Добавить"}
+        </button>
+      </div>
+      <div id="quick-suggestions" class="suggest-box"></div>
+      <div class="voice-hint">
+        🎙️ Голосом: «Алиса, попроси <b>${escapeHtml(card._state?.skill_name || title)}</b> добавить ...» или «сколько калорий в ...»
+      </div>
+    </div>
+    ${frequentHtml}
+    ${activeHtml}
+    ${checkedHtml}
+  `;
+}
+
+// ==================== frontend/views/menu_view.js ====================
+function renderMenuTab(card, ctx) {
+  const { currency } = ctx;
+  const subTabs = [
+    { id: "recipe", label: "📖 Рецепт" },
+    { id: "holiday", label: "🎄 Новый год" },
+    { id: "favorites", label: `⭐ Избранное (${card._favorites.length})` },
+    { id: "nutrition", label: "🔥 КБЖУ" },
+  ];
+  const subBar = `
+    <div class="period-pills" style="margin-bottom:12px">
+      ${subTabs
+        .map(
+          (s) =>
+            `<button class="period-pill ${card._menuSubTab === s.id ? "active" : ""}" data-menu-sub="${s.id}">${s.label}</button>`
+        )
+        .join("")}
+    </div>
+  `;
+
+  if (card._menuSubTab === "recipe") {
+    const r = card._generatedRecipe;
+    const rCard = r
+      ? `<section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">🍽️ ${escapeHtml(r.title)}</span>
+            <span class="cat-badge">⏱ ${r.prep_minutes} мин · ${r.servings} порц.</span>
+          </div>
+          <div class="menu-body">
+            <div class="menu-desc">${escapeHtml(r.description)}</div>
+            <div class="macro-row">
+              <span class="macro-pill">🔥 ${r.kcal_per_serving} ккал/порц. (${r.kcal_per_100g} / 100г)</span>
+              <span class="macro-pill">Б ${r.protein_g} · Ж ${r.fat_g} · У ${r.carbs_g}</span>
+              ${r.estimated_cost ? `<span class="macro-pill">💰 ~${escapeHtml(formatMoney(r.estimated_cost, currency))}</span>` : ""}
+            </div>
+            <div class="section-label" style="margin-top:10px">Ингредиенты (снимите то, что уже есть дома):</div>
+            <div class="ing-list">
+              ${(r.ingredients || [])
+                .map(
+                  (ing, idx) => `
+                <label class="ing-row">
+                  <input type="checkbox" data-rec-ing="${idx}" ${card._recipeIngSelected[idx] ? "checked" : ""} />
+                  <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(ing.quantity))} ${escapeHtml(ing.unit)}${ing.note ? ` <span class="who-tag">(${escapeHtml(ing.note)})</span>` : ""}</span>
+                </label>
+              `
+                )
+                .join("")}
+            </div>
+            <div class="menu-actions">
+              <button id="btn-save-recipe" class="btn-ghost" type="button">⭐ В избранное</button>
+              <button id="btn-add-rec-ings" class="btn-primary" type="button">🛒 В список покупок</button>
+            </div>
+            <details class="steps-box">
+              <summary>👨‍🍳 Пошаговый рецепт (${(r.steps || []).length} шагов)</summary>
+              <ol class="steps-list">
+                ${(r.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+              </ol>
+            </details>
+          </div>
+        </section>`
+      : "";
+
+    return `
+      ${subBar}
+      <form id="recipe-gen-form" class="quick-card">
+        <div class="quick-row">
+          <input id="recipe-query-input" type="text" placeholder="Блюдо: Оливье, Плов, Том Ям, ужин из курицы..." value="${escapeHtml(card._recipeQuery)}" />
+          <select id="recipe-servings-select" class="compact-select">
+            ${[2, 4, 6, 8, 10]
+              .map((n) => `<option value="${n}" ${card._recipeServings === n ? "selected" : ""}>${n} порц.</option>`)
+              .join("")}
+          </select>
+          <button type="submit" class="btn-primary" ${card._recipeLoading ? "disabled" : ""}>
+            ${card._recipeLoading ? "⏳..." : "✨ Найти"}
+          </button>
+        </div>
+        <div class="voice-hint">ИИ соберёт точные веса продуктов, ккал/БЖУ и перенесёт в ваш список в 1 клик.</div>
+      </form>
+      ${rCard}
+    `;
+  }
+
+  if (card._menuSubTab === "holiday") {
+    const m = card._holidayMenu;
+    const styles = [
+      "Классический праздничный стол",
+      "Лёгкий стол без тяжёлого майонеза",
+      "Мясной / Шашлык и закуски",
+      "Быстрый стол за 2 часа",
+      "Семейный стол с детьми",
+    ];
+    const mCard = m
+      ? `<section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">🎄 ${escapeHtml(m.title)}</span>
+            <span class="cat-badge">~${escapeHtml(formatMoney(m.estimated_total, currency))}</span>
+          </div>
+          <div class="menu-body">
+            <div class="menu-desc">${escapeHtml(m.summary)}</div>
+            <div class="section-label" style="margin-top:8px">Блюда на столе (${(m.dishes || []).length}):</div>
+            ${(m.dishes || [])
+              .map(
+                (d) => `
+              <details class="dish-card">
+                <summary>
+                  <span><b>${escapeHtml(d.course)}:</b> ${escapeHtml(d.title)}</span>
+                  <span class="who-tag">⏱ ${d.prep_minutes} мин · 🔥 ${d.kcal_per_serving} ккал</span>
+                </summary>
+                <div class="dish-inner">
+                  <div class="menu-desc">${escapeHtml(d.description)}</div>
+                  <ol class="steps-list">
+                    ${(d.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+                  </ol>
+                </div>
+              </details>
+            `
+              )
+              .join("")}
+            <div class="section-label" style="margin-top:12px">Сводный список продуктов (суммировано по всем блюдам):</div>
+            <div class="ing-list">
+              ${(m.consolidated_ingredients || [])
+                .map(
+                  (ing, idx) => `
+                <label class="ing-row">
+                  <input type="checkbox" data-hol-ing="${idx}" ${card._holidayIngSelected[idx] ? "checked" : ""} />
+                  <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(ing.quantity))} ${escapeHtml(ing.unit)}${ing.note ? ` <span class="who-tag">(${escapeHtml(ing.note)})</span>` : ""}</span>
+                </label>
+              `
+                )
+                .join("")}
+            </div>
+            <div class="menu-actions">
+              <button id="btn-hol-cur-list" class="btn-ghost" type="button">➕ В текущий список</button>
+              <button id="btn-hol-new-list" class="btn-primary" type="button">🎄 Отдельный список «Новый год»</button>
+            </div>
+          </div>
+        </section>`
+      : "";
+
+    return `
+      ${subBar}
+      <form id="holiday-gen-form" class="quick-card">
+        <div class="row-2" style="margin-bottom:8px">
+          <label class="field">
+            <span>Сколько гостей</span>
+            <select id="hol-guests-select">
+              ${[2, 4, 6, 8, 10, 12, 16]
+                .map((n) => `<option value="${n}" ${card._holidayGuests === n ? "selected" : ""}>${n} чел.</option>`)
+                .join("")}
+            </select>
+          </label>
+          <label class="field">
+            <span>Стиль стола</span>
+            <select id="hol-style-select">
+              ${styles
+                .map((s) => `<option value="${escapeHtml(s)}" ${card._holidayStyle === s ? "selected" : ""}>${escapeHtml(s)}</option>`)
+                .join("")}
+            </select>
+          </label>
+        </div>
+        <div class="quick-row">
+          <input id="hol-wishes-input" type="text" placeholder="Пожелания: без рыбы, с красной икрой, любим манты..." value="${escapeHtml(card._holidayWishes)}" />
+          <button type="submit" class="btn-primary" ${card._holidayLoading ? "disabled" : ""}>
+            ${card._holidayLoading ? "⏳ Готовлю..." : "🎄 Собрать меню"}
+          </button>
+        </div>
+      </form>
+      ${mCard}
+    `;
+  }
+
+  if (card._menuSubTab === "favorites") {
+    if (card._activeFavRecipe) {
+      const r = card._activeFavRecipe;
+      const scale = card._favScaleServings / (r.servings || 4);
+      return `
+        ${subBar}
+        <section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">⭐ ${escapeHtml(r.title)}</span>
+            <button id="btn-fav-back" class="btn-ghost" type="button">← Назад</button>
+          </div>
+          <div class="menu-body">
+            <div class="menu-desc">${escapeHtml(r.description)}</div>
+            <div class="row-2" style="margin-bottom:8px;align-items:center">
+              <div class="macro-pill">🔥 ${r.kcal_per_serving || "—"} ккал/порц.</div>
+              <label class="field">
+                <span>Пересчитать порции</span>
+                <select id="fav-scale-select">
+                  ${[2, 4, 6, 8, 10, 12]
+                    .map((n) => `<option value="${n}" ${card._favScaleServings === n ? "selected" : ""}>${n} порц.</option>`)
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <div class="ing-list">
+              ${(r.ingredients || [])
+                .map((ing, idx) => {
+                  const scaledQty = Math.round(Number(ing.quantity) * scale * 100) / 100;
+                  return `<label class="ing-row">
+                    <input type="checkbox" data-fav-ing="${idx}" ${card._favIngSelected[idx] ? "checked" : ""} />
+                    <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(scaledQty))} ${escapeHtml(ing.unit)}</span>
+                  </label>`;
+                })
+                .join("")}
+            </div>
+            <div class="menu-actions">
+              <span></span>
+              <button id="btn-add-fav-ings" class="btn-primary" type="button">🛒 В список покупок</button>
+            </div>
+            <details class="steps-box">
+              <summary>👨‍🍳 Пошаговый рецепт</summary>
+              <ol class="steps-list">
+                ${(r.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+              </ol>
+            </details>
+          </div>
+        </section>
+      `;
+    }
+
+    return `
+      ${subBar}
+      ${
+        card._favorites.length
+          ? `<section class="cat-group">
+              <div class="item-list">
+                ${card._favorites
+                  .map(
+                    (f) => `
+                  <div class="item-row" data-open-fav="${f.id}" style="cursor:pointer">
+                    <div class="item-main">
+                      <div class="item-name">⭐ ${escapeHtml(f.title)}</div>
+                      <div class="item-meta">
+                        <span class="note-pill">${f.servings} порц. · ⏱ ${f.prep_minutes} мин</span>
+                        ${f.kcal_per_serving ? `<span class="who-tag">🔥 ${f.kcal_per_serving} ккал</span>` : ""}
+                      </div>
+                    </div>
+                    <button class="del-mini" data-del-fav="${f.id}" title="Удалить">×</button>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+            </section>`
+          : `<div class="empty-state">
+              <div class="empty-icon">⭐</div>
+              <div class="empty-title">Избранных рецептов пока нет</div>
+              <div class="empty-sub">Подберите блюдо на вкладке «📖 Рецепт» и нажмите «⭐ В избранное».</div>
+            </div>`
+      }
+    `;
+  }
+
+  const n = card._nutritionResult;
+  return `
+    ${subBar}
+    <form id="nutr-form" class="quick-card">
+      <div class="quick-row">
+        <input id="nutr-input" type="text" placeholder="Продукт или блюдо: прошутто, оливье, банан..." value="${escapeHtml(card._nutritionQuery)}" />
+        <button type="submit" class="btn-primary" ${card._nutritionLoading ? "disabled" : ""}>
+          ${card._nutritionLoading ? "⏳..." : "🔥 Узнать"}
+        </button>
+      </div>
+      <div class="voice-hint">🎙️ Можно и голосом: «Алиса, спроси у Купить пожрать сколько калорий в прошутто»</div>
+    </form>
+    ${
+      n
+        ? `<section class="cat-group">
+            <div class="cat-header">
+              <span class="cat-title">🔥 ${escapeHtml(n.product)} (на 100 г)</span>
+              ${n.cached ? `<span class="cat-badge">⚡ из кеша</span>` : ""}
+            </div>
+            <div class="kpi-grid" style="padding:12px">
+              <div class="kpi-card accent"><div class="kpi-val">${n.kcal_100g}</div><div class="kpi-lbl">ккал</div></div>
+              <div class="kpi-card"><div class="kpi-val">${n.protein_100g} г</div><div class="kpi-lbl">Белки</div></div>
+              <div class="kpi-card"><div class="kpi-val">${n.fat_100g} / ${n.carbs_100g} г</div><div class="kpi-lbl">Жиры / Угл.</div></div>
+            </div>
+            ${n.note ? `<div class="voice-hint" style="padding:0 14px 12px">${escapeHtml(n.note)}</div>` : ""}
+          </section>`
+        : ""
+    }
+  `;
+}
+
+// ==================== frontend/views/history_view.js ====================
+function renderHistoryTab(card, ctx) {
+  const { categories, currency } = ctx;
+  const h = card._history;
+  const cats = h?.categories || categories;
+  const allCatalog = card._state?.catalog || [];
+
+  const histSubBar = `
+    <div class="period-pills" style="margin-bottom:12px">
+      <button class="period-pill ${card._historySubTab === "analytics" ? "active" : ""}" data-hist-sub="analytics">📈 Расходы и чеки</button>
+      <button class="period-pill ${card._historySubTab === "catalog" ? "active" : ""}" data-hist-sub="catalog">📦 Карточки продуктов (${allCatalog.length})</button>
+    </div>
+  `;
+
+  if (card._historySubTab === "catalog") {
+    const q = (card._catalogSearch || "").trim().toLowerCase().replace(/ё/g, "е");
+    const filtered = q
+      ? allCatalog.filter(
+          (c) =>
+            (c.normalized_name || "").includes(q) ||
+            (c.aliases || []).some((a) => String(a).toLowerCase().replace(/ё/g, "е").includes(q))
+        )
+      : allCatalog;
+    return `
+      ${histSubBar}
+      <div class="quick-card">
+        <div class="quick-row">
+          <input id="cat-search-input" type="text" placeholder="Поиск по карточкам и синонимам (например: соль, паршута)..." value="${escapeHtml(card._catalogSearch)}" autocomplete="off" />
+        </div>
+        <div class="voice-hint">💡 Единый справочник: опечатки (вроде «сол» → «Соль») и синонимы автоматически склеиваются в одну карточку.</div>
+      </div>
+      ${
+        filtered.length
+          ? `<section class="cat-group">
+              <div class="item-list">
+                ${filtered
+                  .map((c) => {
+                    const meta = cats.find((x) => x.id === c.category) || { emoji: "📦", name: c.category };
+                    return `
+                      <div class="item-row">
+                        <div class="item-main" data-edit-cat="${c.id}">
+                          <div class="item-name">
+                            ${escapeHtml(meta.emoji)} ${escapeHtml(c.display_name)}
+                            ${c.is_packaged ? `<span class="who-tag">📦</span>` : ""}
+                          </div>
+                          <div class="item-meta">
+                            <span class="note-pill">${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)}</span>
+                            ${c.last_price ? `<span class="who-tag">💰 ${escapeHtml(formatMoney(c.last_price, currency))}</span>` : ""}
+                            ${c.kcal_100g ? `<span class="who-tag">🔥 ${c.kcal_100g} ккал</span>` : ""}
+                            ${(c.aliases || []).length ? `<span class="who-tag">≈ ${escapeHtml(c.aliases.join(", "))}</span>` : ""}
+                          </div>
+                        </div>
+                        <button class="btn-ghost" data-merge-cat="${c.id}" title="Объединить дубликат с другой карточкой">🔗</button>
+                        <button class="btn-ghost" data-edit-cat="${c.id}" title="Редактировать карточку">✏️</button>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : `<div class="empty-state"><div class="empty-title">Карточек не найдено</div></div>`
+      }
+    `;
+  }
+
+  const periods = [
+    { days: 7, label: "7 дней" },
+    { days: 30, label: "30 дней" },
+    { days: 90, label: "90 дней" },
+    { days: 0, label: "Всё время" },
+  ];
+  const periodBar = `
+    ${histSubBar}
+    <div class="period-bar">
+      <div class="period-pills">
+        ${periods
+          .map(
+            (p) =>
+              `<button class="period-pill ${card._historyDays === p.days ? "active" : ""}" data-days="${p.days}">${p.label}</button>`
+          )
+          .join("")}
+      </div>
+      <button id="btn-export-csv" class="btn-ghost">📥 CSV</button>
+    </div>
+  `;
+
+  if (card._historyLoading && !h) {
+    return `${periodBar}<div class="empty-state"><div class="empty-title">⏳ Загружаю историю...</div></div>`;
+  }
+  if (!h || h.total_purchases === 0) {
+    return `${periodBar}<div class="empty-state">
+      <div class="empty-icon">📊</div>
+      <div class="empty-title">История пока пуста</div>
+      <div class="empty-sub">Отмечайте купленные товары в Telegram или на вкладке «Список» — они автоматически попадут сюда для аналитики!</div>
+    </div>`;
+  }
+
+  const kpiHtml = `
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val">${h.total_purchases}</div>
+        <div class="kpi-lbl">Куплено позиций</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val">${h.unique_products}</div>
+        <div class="kpi-lbl">Разных товаров</div>
+      </div>
+      <div class="kpi-card accent">
+        <div class="kpi-val">${h.total_spent > 0 ? escapeHtml(formatMoney(h.total_spent, currency)) : "—"}</div>
+        <div class="kpi-lbl">Расходы (${h.priced_count} с ценой)</div>
+      </div>
+    </div>
+  `;
+
+  const maxCatMetric = Math.max(1, ...(h.by_category || []).map((c) => (h.total_spent > 0 ? c.spent : c.count)));
+  const catBarsHtml = (h.by_category || []).length
+    ? `<section class="cat-group">
+        <div class="cat-header">
+          <span class="cat-title">🏷️ По отделам</span>
+          <span class="cat-badge">${h.by_category.length}</span>
+        </div>
+        <div class="stats-body">
+          ${h.by_category
+            .map((c) => {
+              const meta = cats.find((x) => x.id === c.category) || { emoji: "📦", name: c.category };
+              const metric = h.total_spent > 0 ? c.spent : c.count;
+              const pct = Math.max(4, Math.round((metric / maxCatMetric) * 100));
+              return `
+                <div class="bar-row">
+                  <div class="bar-top">
+                    <span>${escapeHtml(meta.emoji)} ${escapeHtml(meta.name)}</span>
+                    <span class="bar-nums">
+                      ${c.spent > 0 ? `<b>${escapeHtml(formatMoney(c.spent, currency))}</b> · ` : ""}${c.count} шт.
+                    </span>
+                  </div>
+                  <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </section>`
+    : "";
+
+  const topHtml = (h.top_items || []).length
+    ? `<section class="cat-group">
+        <div class="cat-header">
+          <span class="cat-title">🏆 Топ покупок</span>
+          <span class="cat-badge">ТОП-${h.top_items.length}</span>
+        </div>
+        <div class="item-list">
+          ${h.top_items
+            .map((t, idx) => {
+              const meta = cats.find((x) => x.id === t.category) || { emoji: "📦" };
+              return `
+                <div class="item-row">
+                  <span class="rank-num">${idx + 1}</span>
+                  <div class="item-main">
+                    <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(t.name)}</div>
+                    <div class="item-meta">
+                      <span class="note-pill">${escapeHtml(t.total_qty_text)}</span>
+                      <span class="who-tag">брали ${t.times} раз</span>
+                    </div>
+                  </div>
+                  ${t.spent > 0 ? `<div class="spent-pill">${escapeHtml(formatMoney(t.spent, currency))}</div>` : ""}
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </section>`
+    : "";
+
+  const byDay = [];
+  const dayMap = new Map();
+  for (const e of h.entries || []) {
+    const dayLbl = formatLocalDay(e.bought_at);
+    if (!dayMap.has(dayLbl)) {
+      const arr = [];
+      dayMap.set(dayLbl, arr);
+      byDay.push([dayLbl, arr]);
+    }
+    dayMap.get(dayLbl).push(e);
+  }
+
+  const feedHtml = byDay
+    .map(([dayLbl, list]) => {
+      const daySum = list.reduce((acc, e) => acc + (Number(e.price) || 0), 0);
+      return `
+        <section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">📅 ${escapeHtml(dayLbl)}</span>
+            <span class="cat-badge">${daySum > 0 ? `${escapeHtml(formatMoney(daySum, currency))} · ` : ""}${list.length}</span>
+          </div>
+          <div class="item-list">
+            ${list
+              .map((e) => {
+                const meta = cats.find((x) => x.id === e.category) || { emoji: "📦" };
+                const srcIcon = e.source === "telegram" ? "✈️ TG" : e.source === "alice" ? "🎙️ Алиса" : "🏠 HA";
+                return `
+                  <div class="item-row">
+                    <div class="item-main">
+                      <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(e.name)} <span class="hist-qty">${escapeHtml(formatQtyNum(e.quantity))} ${escapeHtml(e.unit)}</span></div>
+                      <div class="item-meta">
+                        ${e.note ? `<span class="note-pill">${escapeHtml(e.note)}</span>` : ""}
+                        <span class="who-tag">${escapeHtml(formatLocalTime(e.bought_at))} · ${srcIcon}</span>
+                      </div>
+                    </div>
+                    <button class="price-btn ${e.price !== null ? "has-price" : ""}" data-hist-price-id="${e.id}" title="Указать или изменить цену">
+                      ${e.price !== null ? escapeHtml(formatMoney(e.price, currency)) : `+ ${escapeHtml(currency)}`}
+                    </button>
+                    <button class="del-mini" data-hist-del-id="${e.id}" title="Удалить из истории">×</button>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </section>
+      `;
+    })
+    .join("");
+
+  const tripsList = h.trips || [];
+  const tripsHtml = tripsList.length
+    ? `<section class="cat-group">
+        <div class="cat-header">
+          <span class="cat-title">🧾 Завершённые походы (чеки)</span>
+          <span class="cat-badge">${tripsList.length}</span>
+        </div>
+        <div class="item-list">
+          ${tripsList
+            .map((tr) => {
+              const expanded = card._expandedTrips.has(tr.id);
+              return `
+                <div class="trip-wrap">
+                  <button class="trip-row" data-toggle-trip="${tr.id}">
+                    <div class="trip-left">
+                      <span class="trip-arrow">${expanded ? "▾" : "▸"}</span>
+                      <div>
+                        <div class="item-name">🧾 ${escapeHtml(tr.title)}</div>
+                        <div class="who-tag">${escapeHtml(formatLocalDay(tr.completed_at || tr.created_at))} · куплено ${tr.checked_count} из ${tr.total_count}</div>
+                      </div>
+                    </div>
+                    <div class="spent-pill">${tr.total_spent > 0 ? escapeHtml(formatMoney(tr.total_spent, currency)) : "без цен"}</div>
+                  </button>
+                  ${
+                    expanded
+                      ? `<div class="trip-items">
+                        ${(tr.items || [])
+                          .map((ti) => {
+                            const meta = cats.find((x) => x.id === ti.category) || { emoji: "📦" };
+                            return `<div class="trip-item-line">
+                              <span>${ti.checked ? "✅" : "⬜"} ${escapeHtml(meta.emoji)} ${escapeHtml(ti.name)} — ${escapeHtml(formatQtyNum(ti.quantity))} ${escapeHtml(ti.unit)}</span>
+                              <span class="trip-item-price">${ti.price !== null && ti.price !== undefined ? escapeHtml(formatMoney(ti.price, currency)) : "—"}</span>
+                            </div>`;
+                          })
+                          .join("")}
+                      </div>`
+                      : ""
+                  }
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      </section>`
+    : "";
+
+  return `${periodBar}${kpiHtml}${tripsHtml}${catBarsHtml}${topHtml}${feedHtml}`;
+}
+
+// ==================== frontend/views/modals.js ====================
+function renderModals(card, ctx) {
+  const { categories, units, unchecked, currentList, currency } = ctx;
+
+  const receiptModalHtml =
+    card._receiptScanning || card._receiptResult
+      ? `<div id="receipt-modal-backdrop" class="modal-backdrop">
+          <div class="modal" style="max-width:540px;max-height:88vh;display:flex;flex-direction:column">
+            <div class="modal-header">
+              <span>📸 ${card._receiptScanning ? "Распознаю чек..." : `Чек: ${escapeHtml(card._receiptResult.store)}`}</span>
+              ${!card._receiptScanning ? `<button id="receipt-modal-close" class="icon-btn" type="button">✕</button>` : ""}
+            </div>
+            <div class="modal-body" style="overflow-y:auto">
+              ${
+                card._receiptScanning
+                  ? `<div class="empty-state" style="border:none;padding:24px 8px">
+                      <div class="empty-icon">🧾</div>
+                      <div class="empty-title">Gemini читает позиции и цены с чека...</div>
+                      <div class="empty-sub">Обычно занимает 4–8 секунд</div>
+                    </div>`
+                  : `
+                    <div class="macro-row">
+                      <span class="macro-pill">🏪 ${escapeHtml(card._receiptResult.store)}</span>
+                      <span class="macro-pill">💰 Итого: ${escapeHtml(formatMoney(card._receiptResult.receipt_total, currency))}</span>
+                      <span class="macro-pill">📦 Позиций: ${(card._receiptResult.items || []).length}</span>
+                    </div>
+                    <div class="ing-list">
+                      ${(card._receiptResult.items || [])
+                        .map(
+                          (it, idx) => `
+                        <div class="rcpt-row">
+                          <input type="checkbox" data-rcpt-chk="${idx}" ${it.include ? "checked" : ""} />
+                          <div class="rcpt-main">
+                            <div class="rcpt-name">${escapeHtml(it.clean_name)} <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span></div>
+                            ${
+                              it.matched_item_name
+                                ? `<div class="rcpt-match">🔗 Совпало со списком: ${escapeHtml(it.matched_item_name)}</div>`
+                                : `<div class="who-tag">➕ Новая позиция в чек/историю</div>`
+                            }
+                          </div>
+                          <input class="rcpt-price" type="text" inputmode="decimal" data-rcpt-price="${idx}" value="${escapeHtml(it.price ?? "")}" />
+                        </div>
+                      `
+                        )
+                        .join("")}
+                    </div>
+                    <div class="modal-actions">
+                      <span class="who-tag">Цены попадут в историю и аналитику</span>
+                      <button id="btn-apply-receipt" class="btn-primary" type="button" ${card._receiptApplying ? "disabled" : ""}>
+                        ${card._receiptApplying ? "Сохраняю..." : "✅ Применить чек"}
+                      </button>
+                    </div>
+                  `
+              }
+            </div>
+          </div>
+        </div>`
+      : "";
+
+  const catModalHtml = card._editingCatalog
+    ? `<div id="cat-modal-backdrop" class="modal-backdrop">
+        <div class="modal">
+          <div class="modal-header">
+            <span>📦 Карточка продукта</span>
+            <button id="cat-modal-close" class="icon-btn" type="button">✕</button>
+          </div>
+          <form id="cat-edit-form" class="modal-body">
+            <label class="field">
+              <span>Каноническое название</span>
+              <input name="display_name" type="text" required value="${escapeHtml(card._editingCatalog.display_name)}" />
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>Привычное кол-во</span>
+                <input name="default_qty" type="text" inputmode="decimal" required value="${escapeHtml(formatQtyNum(card._editingCatalog.default_qty))}" />
+              </label>
+              <label class="field">
+                <span>Единица</span>
+                <select name="default_unit">
+                  ${units
+                    .map((u) => `<option value="${escapeHtml(u)}" ${card._editingCatalog.default_unit === u ? "selected" : ""}>${escapeHtml(u)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <div class="row-2">
+              <label class="field">
+                <span>Отдел магазина</span>
+                <select name="category">
+                  ${categories
+                    .map((c) => `<option value="${escapeHtml(c.id)}" ${card._editingCatalog.category === c.id ? "selected" : ""}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span>Последняя цена (${escapeHtml(currency)})</span>
+                <input name="last_price" type="text" inputmode="decimal" placeholder="Пусто" value="${card._editingCatalog.last_price !== null && card._editingCatalog.last_price !== undefined ? escapeHtml(card._editingCatalog.last_price) : ""}" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Синонимы / варианты произношения (через запятую)</span>
+              <input name="aliases" type="text" placeholder="Например: паршута, картошка, сол" value="${escapeHtml((card._editingCatalog.aliases || []).join(", "))}" />
+            </label>
+            <label class="field">
+              <span>Заметка по умолчанию</span>
+              <input name="default_note" type="text" placeholder="Бренд, жирность..." value="${escapeHtml(card._editingCatalog.default_note || "")}" />
+            </label>
+            <label class="check-opt">
+              <input name="is_packaged" type="checkbox" ${card._editingCatalog.is_packaged ? "checked" : ""} />
+              <span>📦 Заводская упаковка / фасовка (для сравнения цен в аналитике)</span>
+            </label>
+            <div class="modal-actions">
+              <button id="btn-del-cat-card" type="button" class="btn-danger">🗑 Удалить</button>
+              <button type="submit" class="btn-primary">💾 Сохранить</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+    : "";
+
+  const mergeModalHtml = card._mergingCatalog
+    ? `<div id="merge-modal-backdrop" class="modal-backdrop">
+        <div class="modal">
+          <div class="modal-header">
+            <span>🔗 Объединить дубликат</span>
+            <button id="merge-modal-close" class="icon-btn" type="button">✕</button>
+          </div>
+          <form id="merge-cat-form" class="modal-body">
+            <div class="menu-desc">
+              Объединить карточку <b>«${escapeHtml(card._mergingCatalog.display_name)}»</b> в правильную карточку.
+              Вся история, списки и синонимы склеятся, а слово «${escapeHtml(card._mergingCatalog.display_name.toLowerCase())}» станет синонимом — в будущем опечатка сама исправится!
+            </div>
+            <label class="field">
+              <span>В какую карточку объединить:</span>
+              <select name="target_id" required>
+                ${(card._state?.catalog || [])
+                  .filter((c) => c.id !== card._mergingCatalog.id)
+                  .map((c) => `<option value="${c.id}">${escapeHtml(c.display_name)} (${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)})</option>`)
+                  .join("")}
+              </select>
+            </label>
+            <div class="modal-actions">
+              <span></span>
+              <button type="submit" class="btn-primary">🔗 Объединить</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+    : "";
+
+  const buyModalHtml = card._buyingItem
+    ? `<div id="buy-modal-backdrop" class="modal-backdrop">
+        <div class="modal">
+          <div class="modal-header">
+            <span>💰 Куплено: ${escapeHtml(card._buyingItem.name)}</span>
+            <button id="buy-modal-close" class="icon-btn" type="button">✕</button>
+          </div>
+          <form id="buy-form" class="modal-body">
+            <div class="row-2">
+              <label class="field">
+                <span>Цена (${escapeHtml(currency)})</span>
+                <input
+                  name="price"
+                  type="text"
+                  inputmode="decimal"
+                  placeholder="Например: 1850"
+                  value="${card._buyingItem.last_price !== null && card._buyingItem.last_price !== undefined ? escapeHtml(card._buyingItem.last_price) : ""}"
+                />
+              </label>
+              <label class="field">
+                <span>Кол-во (${escapeHtml(card._buyingItem.unit)})</span>
+                <input
+                  name="quantity"
+                  type="text"
+                  inputmode="decimal"
+                  value="${escapeHtml(formatQtyNum(card._buyingItem.quantity))}"
+                />
+              </label>
+            </div>
+            ${
+              card._buyingItem.last_price !== null && card._buyingItem.last_price !== undefined
+                ? `<div class="modal-hint">💡 Подставлена прошлая цена (${escapeHtml(formatMoney(card._buyingItem.last_price, currency))}) — можно сразу нажать «Куплено» или поправить.</div>`
+                : `<div class="modal-hint">💡 Цена попадёт в аналитику расходов и запомнится на будущее.</div>`
+            }
+            <div class="modal-actions">
+              <button id="btn-buy-no-price" type="button" class="btn-ghost">⏭️ Без цены</button>
+              <button type="submit" class="btn-primary">✅ В купленное</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+    : "";
+
+  const newListModalHtml = card._newListModal
+    ? `<div id="new-list-backdrop" class="modal-backdrop">
+        <div class="modal">
+          <div class="modal-header">
+            <span>➕ Новый список покупок</span>
+            <button id="new-list-close" class="icon-btn" type="button">✕</button>
+          </div>
+          <form id="new-list-form" class="modal-body">
+            <label class="field">
+              <span>Название (можно оставить пустым — подставится дата)</span>
+              <input name="title" type="text" placeholder="Например: Magnum, Базар, Аптека..." />
+            </label>
+            <label class="check-opt">
+              <input name="close_previous" type="checkbox" checked />
+              <span>Завершить текущий список «${escapeHtml(currentList?.title || "")}» и убрать в архив чеков</span>
+            </label>
+            ${
+              unchecked.length > 0
+                ? `<label class="check-opt">
+                    <input name="carry_over" type="checkbox" />
+                    <span>Перенести некупленные товары (${unchecked.length} шт.) в новый список</span>
+                  </label>`
+                : ""
+            }
+            <div class="modal-hint">💡 В Telegram автоматически откроется новый чистый пост для этого списка.</div>
+            <div class="modal-actions">
+              <span></span>
+              <button type="submit" class="btn-primary">➕ Создать список</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+    : "";
+
+  const histModalHtml = card._editingHistoryEntry
+    ? `<div id="hist-modal-backdrop" class="modal-backdrop">
+        <div class="modal">
+          <div class="modal-header">
+            <span>💰 Цена: ${escapeHtml(card._editingHistoryEntry.name)}</span>
+            <button id="hist-modal-close" class="icon-btn" type="button">✕</button>
+          </div>
+          <form id="hist-price-form" class="modal-body">
+            <label class="field">
+              <span>Стоимость покупки (${escapeHtml(currency)})</span>
+              <input name="price" type="text" inputmode="decimal" placeholder="Например: 1850" value="${card._editingHistoryEntry.price !== null && card._editingHistoryEntry.price !== undefined ? escapeHtml(card._editingHistoryEntry.price) : ""}" autofocus />
+            </label>
+            <label class="field">
+              <span>Заметка (магазин, бренд)</span>
+              <input name="note" type="text" placeholder="Например: Magnum, акция" value="${escapeHtml(card._editingHistoryEntry.note || "")}" />
+            </label>
+            <div class="modal-hint">Оставьте цену пустой, чтобы очистить сумму.</div>
+            <div class="modal-actions">
+              <span></span>
+              <button type="submit" class="btn-primary">💾 Сохранить</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+    : "";
+
+  const modalHtml = card._editingItem
+    ? `<div id="modal-backdrop" class="modal-backdrop">
+        <div class="modal">
+          <div class="modal-header">
+            <span>✏️ Редактировать позицию</span>
+            <button id="modal-close" class="icon-btn" type="button">✕</button>
+          </div>
+          <form id="edit-form" class="modal-body">
+            <label class="field">
+              <span>Название</span>
+              <input name="name" type="text" required value="${escapeHtml(card._editingItem.name)}" />
+            </label>
+            <div class="row-2">
+              <label class="field">
+                <span>Количество / вес</span>
+                <input name="quantity" type="text" inputmode="decimal" required value="${escapeHtml(formatQtyNum(card._editingItem.quantity))}" />
+              </label>
+              <label class="field">
+                <span>Единица</span>
+                <select name="unit">
+                  ${units
+                    .map(
+                      (u) =>
+                        `<option value="${escapeHtml(u)}" ${card._editingItem.unit === u ? "selected" : ""}>${escapeHtml(u)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <div class="unit-chips">
+              ${["шт", "кг", "г", "л", "мл", "уп", "пач", "бух", "пуч"]
+                .map(
+                  (u) =>
+                    `<button type="button" class="unit-chip ${card._editingItem.unit === u ? "active" : ""}" data-unit-chip="${escapeHtml(u)}">${escapeHtml(u)}</button>`
+                )
+                .join("")}
+            </div>
+            <label class="field">
+              <span>Отдел магазина</span>
+              <select name="category">
+                ${categories
+                  .map(
+                    (c) =>
+                      `<option value="${escapeHtml(c.id)}" ${card._editingItem.category === c.id ? "selected" : ""}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`
+                  )
+                  .join("")}
+              </select>
+            </label>
+            <label class="field">
+              <span>Заметка (бренд, жирность, детали)</span>
+              <input name="note" type="text" placeholder="Например: 3.2%, Простоквашино, спелые..." value="${escapeHtml(card._editingItem.note || "")}" />
+            </label>
+            <div class="modal-hint">💡 Изменения запомнятся — в следующий раз Алиса подставит их сама.</div>
+            <div class="modal-actions">
+              <button id="btn-delete-item" type="button" class="btn-danger">🗑 Удалить</button>
+              <button type="submit" class="btn-primary">💾 Сохранить</button>
+            </div>
+          </form>
+        </div>
+      </div>`
+    : "";
+
+  return `
+    ${modalHtml}
+    ${buyModalHtml}
+    ${newListModalHtml}
+    ${histModalHtml}
+    ${catModalHtml}
+    ${mergeModalHtml}
+    ${receiptModalHtml}
+  `;
+}
+
+// ==================== frontend/card.js ====================
 class AliceShoppingCard extends HTMLElement {
   constructor() {
     super();
@@ -267,7 +2181,7 @@ class AliceShoppingCard extends HTMLElement {
         this._selectedListId = res.items[0].list_id;
       }
       const names = (res.items || []).map((i) => i.name).join(", ");
-      this._showToast(rolled ? `Новый список! Добавлено: ${names}` : (names ? `Добавлено: ${names}` : "Добавлено"));
+      this._showToast(rolled ? `Новый список! Добавлено: ${names}` : names ? `Добавлено: ${names}` : "Добавлено");
       await this._loadState(true);
     } catch (err) {
       this._showToast(`Ошибка: ${err?.message || "не удалось добавить"}`);
@@ -305,7 +2219,6 @@ class AliceShoppingCard extends HTMLElement {
 
   async _handleToggle(item) {
     if (!item.checked) {
-      // Сначала спрашиваем цену, потом переносим в «Куплено»
       this._buyingItem = { ...item };
       this._render();
       setTimeout(() => {
@@ -317,7 +2230,6 @@ class AliceShoppingCard extends HTMLElement {
       }, 30);
       return;
     }
-    // Снятие галочки с купленного — сразу без модалки
     item.checked = false;
     this._render();
     try {
@@ -362,9 +2274,7 @@ class AliceShoppingCard extends HTMLElement {
       await this._api("PATCH", `items/${item.id}`, payload);
       const cur = this._state?.currency || "₸";
       this._showToast(
-        priceVal !== null
-          ? `✅ ${item.name} — ${formatMoney(priceVal, cur)}`
-          : `✅ Куплено: ${item.name}`
+        priceVal !== null ? `✅ ${item.name} — ${formatMoney(priceVal, cur)}` : `✅ Куплено: ${item.name}`
       );
       await this._loadState(true);
     } catch (err) {
@@ -499,7 +2409,9 @@ class AliceShoppingCard extends HTMLElement {
 
   async _handleExportCsv() {
     try {
-      const resp = await this._hass.fetchWithAuth(`/api/alice_shopping/proxy/history/export.csv?days=${this._historyDays}`);
+      const resp = await this._hass.fetchWithAuth(
+        `/api/alice_shopping/proxy/history/export.csv?days=${this._historyDays}`
+      );
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
@@ -855,7 +2767,6 @@ class AliceShoppingCard extends HTMLElement {
       });
     });
 
-    // Вкладка Меню и Новый год
     root.querySelectorAll("[data-menu-sub]").forEach((el) => {
       el.addEventListener("click", () => {
         this._menuSubTab = el.dataset.menuSub;
@@ -963,7 +2874,6 @@ class AliceShoppingCard extends HTMLElement {
     });
     root.querySelector("#nutr-form")?.addEventListener("submit", (e) => this._handleLookupNutrition(e));
 
-    // Подвкладки Истории (Аналитика / Карточки продуктов)
     root.querySelectorAll("[data-hist-sub]").forEach((el) => {
       el.addEventListener("click", () => {
         this._historySubTab = el.dataset.histSub;
@@ -1250,1861 +3160,30 @@ class AliceShoppingCard extends HTMLElement {
     const activeLists = this._state?.active_lists || [];
     const currency = this._history?.currency || this._state?.currency || "₸";
 
-    const listBarHtml = currentList
-      ? `<div class="list-bar">
-          <div class="list-bar-left">
-            ${
-              activeLists.length > 1
-                ? activeLists
-                    .map(
-                      (l) =>
-                        `<button class="list-pill ${l.id === currentList.id ? "active" : ""}" data-select-list="${l.id}">📋 ${escapeHtml(l.title)} (${l.unchecked_count})</button>`
-                    )
-                    .join("")
-                : `<span class="list-current-name">📋 ${escapeHtml(currentList.title)}</span>`
-            }
-            <button id="btn-rename-list" class="icon-mini" title="Переименовать список">✏️</button>
-          </div>
-          <button class="btn-new-list" data-open-new-list="1">➕ Новый список</button>
-        </div>`
-      : "";
+    const ctx = {
+      title,
+      items,
+      categories,
+      units,
+      frequent,
+      unchecked,
+      checked,
+      currentList,
+      activeLists,
+      currency,
+    };
 
-    const allDoneBannerHtml =
-      unchecked.length === 0 && checked.length > 0
-        ? `<div class="done-banner">
-            <div>
-              <b>🎉 Поход завершён!</b>
-              ${currentList?.total_spent > 0 ? ` Итого: <b>${escapeHtml(formatMoney(currentList.total_spent, currency))}</b>.` : ""}
-              <div class="done-sub">При следующем добавлении товара (через Алису или тут) автоматически откроется чистый новый список, а этот уйдёт в архив чеков.</div>
-            </div>
-            <button class="btn-primary" data-open-new-list="1">➕ Новый список</button>
-          </div>`
-        : "";
+    const activeBodyHtml =
+      this._activeTab === "list"
+        ? renderListTab(this, ctx)
+        : this._activeTab === "menu"
+        ? renderMenuTab(this, ctx)
+        : renderHistoryTab(this, ctx);
 
-    const grouped = [];
-    for (const cat of categories) {
-      const catItems = unchecked.filter((i) => i.category === cat.id);
-      if (catItems.length > 0) {
-        grouped.push({ cat, items: catItems });
-      }
-    }
-
-    const activeHtml = grouped.length
-      ? grouped
-          .map(
-            ({ cat, items: catItems }) => `
-        <section class="cat-group">
-          <div class="cat-header">
-            <span class="cat-title">${escapeHtml(cat.emoji)} ${escapeHtml(cat.name)}</span>
-            <span class="cat-badge">${catItems.length}</span>
-          </div>
-          <div class="item-list">
-            ${catItems
-              .map(
-                (it) => `
-              <div class="item-row">
-                <button class="check-btn" data-toggle-id="${it.id}" title="Отметить купленным" aria-label="Куплено">
-                  <span class="check-circle"></span>
-                </button>
-                <div class="item-main" data-edit-id="${it.id}">
-                  <div class="item-name">${escapeHtml(it.name)}</div>
-                  <div class="item-meta">
-                    ${it.note ? `<span class="note-pill">${escapeHtml(it.note)}</span>` : ""}
-                    <span class="who-tag">${it.source === "alice" ? "🎙️" : "👤"} ${escapeHtml(it.added_by)}</span>
-                  </div>
-                </div>
-                <div class="stepper">
-                  <button class="step-btn" data-dec-id="${it.id}" aria-label="Уменьшить">−</button>
-                  <button class="qty-pill" data-edit-id="${it.id}" title="Нажмите для правки деталей">
-                    ${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}
-                  </button>
-                  <button class="step-btn" data-inc-id="${it.id}" aria-label="Увеличить">+</button>
-                </div>
-              </div>
-            `
-              )
-              .join("")}
-          </div>
-        </section>
-      `
-          )
-          .join("")
-      : (checked.length > 0
-          ? ""
-          : `<div class="empty-state">
-              <div class="empty-icon">🛒</div>
-              <div class="empty-title">Список пуст — готов к покупкам!</div>
-              <div class="empty-sub">Скажите: «Алиса, попроси ${escapeHtml(this._state?.skill_name || title)} добавить хлеб и два литра молока»</div>
-            </div>`);
-
-    const frequentHtml = frequent.length
-      ? `<section class="frequent-bar">
-          <div class="section-label">⚡ Часто берём (в 1 тап)</div>
-          <div class="chips">
-            ${frequent
-              .map((f) => {
-                const cat = categories.find((c) => c.id === f.category);
-                return `<button class="chip" data-catalog-id="${f.id}">
-                  <span>+ ${escapeHtml(cat?.emoji || "")} ${escapeHtml(f.display_name)}</span>
-                  <span class="chip-qty">${escapeHtml(formatQtyNum(f.default_qty))} ${escapeHtml(f.default_unit)}</span>
-                </button>`;
-              })
-              .join("")}
-          </div>
-        </section>`
-      : "";
-
-    const checkedHtml = checked.length
-      ? `<section class="checked-section">
-          <div class="checked-header">
-            <button id="toggle-checked" class="checked-toggle">
-              ${this._showChecked ? "▾" : "▸"} ✅ Куплено (${checked.length})
-            </button>
-            <button id="btn-clear-checked" class="btn-danger-ghost">🧹 Очистить купленное</button>
-          </div>
-          ${
-            this._showChecked
-              ? `<div class="item-list checked-list">
-                ${checked
-                  .map(
-                    (it) => `
-                  <div class="item-row is-checked">
-                    <button class="check-btn" data-toggle-id="${it.id}" title="Вернуть в список">
-                      <span class="check-circle checked">✓</span>
-                    </button>
-                    <div class="item-main" data-edit-id="${it.id}">
-                      <div class="item-name">${escapeHtml(it.name)}</div>
-                      ${it.note ? `<div class="item-meta"><span class="note-pill">${escapeHtml(it.note)}</span></div>` : ""}
-                    </div>
-                    <div class="qty-readonly">
-                      ${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}
-                      ${it.price !== null && it.price !== undefined ? `<span class="bought-price-tag">${escapeHtml(formatMoney(it.price, this._state?.currency || "₸"))}</span>` : ""}
-                    </div>
-                  </div>
-                `
-                  )
-                  .join("")}
-              </div>`
-              : ""
-          }
-        </section>`
-      : "";
-
-    let menuHtml = "";
-    if (this._activeTab === "menu") {
-      const subTabs = [
-        { id: "recipe", label: "📖 Рецепт" },
-        { id: "holiday", label: "🎄 Новый год" },
-        { id: "favorites", label: `⭐ Избранное (${this._favorites.length})` },
-        { id: "nutrition", label: "🔥 КБЖУ" },
-      ];
-      const subBar = `
-        <div class="period-pills" style="margin-bottom:12px">
-          ${subTabs
-            .map(
-              (s) =>
-                `<button class="period-pill ${this._menuSubTab === s.id ? "active" : ""}" data-menu-sub="${s.id}">${s.label}</button>`
-            )
-            .join("")}
-        </div>
-      `;
-
-      if (this._menuSubTab === "recipe") {
-        const r = this._generatedRecipe;
-        const rCard = r
-          ? `<section class="cat-group">
-              <div class="cat-header">
-                <span class="cat-title">🍽️ ${escapeHtml(r.title)}</span>
-                <span class="cat-badge">⏱ ${r.prep_minutes} мин · ${r.servings} порц.</span>
-              </div>
-              <div class="menu-body">
-                <div class="menu-desc">${escapeHtml(r.description)}</div>
-                <div class="macro-row">
-                  <span class="macro-pill">🔥 ${r.kcal_per_serving} ккал/порц. (${r.kcal_per_100g} / 100г)</span>
-                  <span class="macro-pill">Б ${r.protein_g} · Ж ${r.fat_g} · У ${r.carbs_g}</span>
-                  ${r.estimated_cost ? `<span class="macro-pill">💰 ~${escapeHtml(formatMoney(r.estimated_cost, currency))}</span>` : ""}
-                </div>
-                <div class="section-label" style="margin-top:10px">Ингредиенты (снимите то, что уже есть дома):</div>
-                <div class="ing-list">
-                  ${(r.ingredients || [])
-                    .map(
-                      (ing, idx) => `
-                    <label class="ing-row">
-                      <input type="checkbox" data-rec-ing="${idx}" ${this._recipeIngSelected[idx] ? "checked" : ""} />
-                      <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(ing.quantity))} ${escapeHtml(ing.unit)}${ing.note ? ` <span class="who-tag">(${escapeHtml(ing.note)})</span>` : ""}</span>
-                    </label>
-                  `
-                    )
-                    .join("")}
-                </div>
-                <div class="menu-actions">
-                  <button id="btn-save-recipe" class="btn-ghost" type="button">⭐ В избранное</button>
-                  <button id="btn-add-rec-ings" class="btn-primary" type="button">🛒 В список покупок</button>
-                </div>
-                <details class="steps-box">
-                  <summary>👨‍🍳 Пошаговый рецепт (${(r.steps || []).length} шагов)</summary>
-                  <ol class="steps-list">
-                    ${(r.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
-                  </ol>
-                </details>
-              </div>
-            </section>`
-          : "";
-
-        menuHtml = `
-          ${subBar}
-          <form id="recipe-gen-form" class="quick-card">
-            <div class="quick-row">
-              <input id="recipe-query-input" type="text" placeholder="Блюдо: Оливье, Плов, Том Ям, ужин из курицы..." value="${escapeHtml(this._recipeQuery)}" />
-              <select id="recipe-servings-select" class="compact-select">
-                ${[2, 4, 6, 8, 10]
-                  .map((n) => `<option value="${n}" ${this._recipeServings === n ? "selected" : ""}>${n} порц.</option>`)
-                  .join("")}
-              </select>
-              <button type="submit" class="btn-primary" ${this._recipeLoading ? "disabled" : ""}>
-                ${this._recipeLoading ? "⏳..." : "✨ Найти"}
-              </button>
-            </div>
-            <div class="voice-hint">ИИ соберёт точные веса продуктов, ккал/БЖУ и перенесёт в ваш список в 1 клик.</div>
-          </form>
-          ${rCard}
-        `;
-      } else if (this._menuSubTab === "holiday") {
-        const m = this._holidayMenu;
-        const styles = [
-          "Классический праздничный стол",
-          "Лёгкий стол без тяжёлого майонеза",
-          "Мясной / Шашлык и закуски",
-          "Быстрый стол за 2 часа",
-          "Семейный стол с детьми",
-        ];
-        const mCard = m
-          ? `<section class="cat-group">
-              <div class="cat-header">
-                <span class="cat-title">🎄 ${escapeHtml(m.title)}</span>
-                <span class="cat-badge">~${escapeHtml(formatMoney(m.estimated_total, currency))}</span>
-              </div>
-              <div class="menu-body">
-                <div class="menu-desc">${escapeHtml(m.summary)}</div>
-                <div class="section-label" style="margin-top:8px">Блюда на столе (${(m.dishes || []).length}):</div>
-                ${(m.dishes || [])
-                  .map(
-                    (d) => `
-                  <details class="dish-card">
-                    <summary>
-                      <span><b>${escapeHtml(d.course)}:</b> ${escapeHtml(d.title)}</span>
-                      <span class="who-tag">⏱ ${d.prep_minutes} мин · 🔥 ${d.kcal_per_serving} ккал</span>
-                    </summary>
-                    <div class="dish-inner">
-                      <div class="menu-desc">${escapeHtml(d.description)}</div>
-                      <ol class="steps-list">
-                        ${(d.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
-                      </ol>
-                    </div>
-                  </details>
-                `
-                  )
-                  .join("")}
-                <div class="section-label" style="margin-top:12px">Сводный список продуктов (суммировано по всем блюдам):</div>
-                <div class="ing-list">
-                  ${(m.consolidated_ingredients || [])
-                    .map(
-                      (ing, idx) => `
-                    <label class="ing-row">
-                      <input type="checkbox" data-hol-ing="${idx}" ${this._holidayIngSelected[idx] ? "checked" : ""} />
-                      <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(ing.quantity))} ${escapeHtml(ing.unit)}${ing.note ? ` <span class="who-tag">(${escapeHtml(ing.note)})</span>` : ""}</span>
-                    </label>
-                  `
-                    )
-                    .join("")}
-                </div>
-                <div class="menu-actions">
-                  <button id="btn-hol-cur-list" class="btn-ghost" type="button">➕ В текущий список</button>
-                  <button id="btn-hol-new-list" class="btn-primary" type="button">🎄 Отдельный список «Новый год»</button>
-                </div>
-              </div>
-            </section>`
-          : "";
-
-        menuHtml = `
-          ${subBar}
-          <form id="holiday-gen-form" class="quick-card">
-            <div class="row-2" style="margin-bottom:8px">
-              <label class="field">
-                <span>Сколько гостей</span>
-                <select id="hol-guests-select">
-                  ${[2, 4, 6, 8, 10, 12, 16]
-                    .map((n) => `<option value="${n}" ${this._holidayGuests === n ? "selected" : ""}>${n} чел.</option>`)
-                    .join("")}
-                </select>
-              </label>
-              <label class="field">
-                <span>Стиль стола</span>
-                <select id="hol-style-select">
-                  ${styles
-                    .map((s) => `<option value="${escapeHtml(s)}" ${this._holidayStyle === s ? "selected" : ""}>${escapeHtml(s)}</option>`)
-                    .join("")}
-                </select>
-              </label>
-            </div>
-            <div class="quick-row">
-              <input id="hol-wishes-input" type="text" placeholder="Пожелания: без рыбы, с красной икрой, любим манты..." value="${escapeHtml(this._holidayWishes)}" />
-              <button type="submit" class="btn-primary" ${this._holidayLoading ? "disabled" : ""}>
-                ${this._holidayLoading ? "⏳ Готовлю..." : "🎄 Собрать меню"}
-              </button>
-            </div>
-          </form>
-          ${mCard}
-        `;
-      } else if (this._menuSubTab === "favorites") {
-        if (this._activeFavRecipe) {
-          const r = this._activeFavRecipe;
-          const scale = this._favScaleServings / (r.servings || 4);
-          menuHtml = `
-            ${subBar}
-            <section class="cat-group">
-              <div class="cat-header">
-                <span class="cat-title">⭐ ${escapeHtml(r.title)}</span>
-                <button id="btn-fav-back" class="btn-ghost" type="button">← Назад</button>
-              </div>
-              <div class="menu-body">
-                <div class="menu-desc">${escapeHtml(r.description)}</div>
-                <div class="row-2" style="margin-bottom:8px;align-items:center">
-                  <div class="macro-pill">🔥 ${r.kcal_per_serving || "—"} ккал/порц.</div>
-                  <label class="field">
-                    <span>Пересчитать порции</span>
-                    <select id="fav-scale-select">
-                      ${[2, 4, 6, 8, 10, 12]
-                        .map((n) => `<option value="${n}" ${this._favScaleServings === n ? "selected" : ""}>${n} порц.</option>`)
-                        .join("")}
-                    </select>
-                  </label>
-                </div>
-                <div class="ing-list">
-                  ${(r.ingredients || [])
-                    .map((ing, idx) => {
-                      const scaledQty = Math.round(Number(ing.quantity) * scale * 100) / 100;
-                      return `<label class="ing-row">
-                        <input type="checkbox" data-fav-ing="${idx}" ${this._favIngSelected[idx] ? "checked" : ""} />
-                        <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(scaledQty))} ${escapeHtml(ing.unit)}</span>
-                      </label>`;
-                    })
-                    .join("")}
-                </div>
-                <div class="menu-actions">
-                  <span></span>
-                  <button id="btn-add-fav-ings" class="btn-primary" type="button">🛒 В список покупок</button>
-                </div>
-                <details class="steps-box">
-                  <summary>👨‍🍳 Пошаговый рецепт</summary>
-                  <ol class="steps-list">
-                    ${(r.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
-                  </ol>
-                </details>
-              </div>
-            </section>
-          `;
-        } else {
-          menuHtml = `
-            ${subBar}
-            ${
-              this._favorites.length
-                ? `<section class="cat-group">
-                    <div class="item-list">
-                      ${this._favorites
-                        .map(
-                          (f) => `
-                        <div class="item-row" data-open-fav="${f.id}" style="cursor:pointer">
-                          <div class="item-main">
-                            <div class="item-name">⭐ ${escapeHtml(f.title)}</div>
-                            <div class="item-meta">
-                              <span class="note-pill">${f.servings} порц. · ⏱ ${f.prep_minutes} мин</span>
-                              ${f.kcal_per_serving ? `<span class="who-tag">🔥 ${f.kcal_per_serving} ккал</span>` : ""}
-                            </div>
-                          </div>
-                          <button class="del-mini" data-del-fav="${f.id}" title="Удалить">×</button>
-                        </div>
-                      `
-                        )
-                        .join("")}
-                    </div>
-                  </section>`
-                : `<div class="empty-state">
-                    <div class="empty-icon">⭐</div>
-                    <div class="empty-title">Избранных рецептов пока нет</div>
-                    <div class="empty-sub">Подберите блюдо на вкладке «📖 Рецепт» и нажмите «⭐ В избранное».</div>
-                  </div>`
-            }
-          `;
-        }
-      } else {
-        const n = this._nutritionResult;
-        menuHtml = `
-          ${subBar}
-          <form id="nutr-form" class="quick-card">
-            <div class="quick-row">
-              <input id="nutr-input" type="text" placeholder="Продукт или блюдо: прошутто, оливье, банан..." value="${escapeHtml(this._nutritionQuery)}" />
-              <button type="submit" class="btn-primary" ${this._nutritionLoading ? "disabled" : ""}>
-                ${this._nutritionLoading ? "⏳..." : "🔥 Узнать"}
-              </button>
-            </div>
-            <div class="voice-hint">🎙️ Можно и голосом: «Алиса, спроси у Купить пожрать сколько калорий в прошутто»</div>
-          </form>
-          ${
-            n
-              ? `<section class="cat-group">
-                  <div class="cat-header">
-                    <span class="cat-title">🔥 ${escapeHtml(n.product)} (на 100 г)</span>
-                    ${n.cached ? `<span class="cat-badge">⚡ из кеша</span>` : ""}
-                  </div>
-                  <div class="kpi-grid" style="padding:12px">
-                    <div class="kpi-card accent"><div class="kpi-val">${n.kcal_100g}</div><div class="kpi-lbl">ккал</div></div>
-                    <div class="kpi-card"><div class="kpi-val">${n.protein_100g} г</div><div class="kpi-lbl">Белки</div></div>
-                    <div class="kpi-card"><div class="kpi-val">${n.fat_100g} / ${n.carbs_100g} г</div><div class="kpi-lbl">Жиры / Угл.</div></div>
-                  </div>
-                  ${n.note ? `<div class="voice-hint" style="padding:0 14px 12px">${escapeHtml(n.note)}</div>` : ""}
-                </section>`
-              : ""
-          }
-        `;
-      }
-    }
-
-    const receiptModalHtml =
-      this._receiptScanning || this._receiptResult
-        ? `<div id="receipt-modal-backdrop" class="modal-backdrop">
-            <div class="modal" style="max-width:540px;max-height:88vh;display:flex;flex-direction:column">
-              <div class="modal-header">
-                <span>📸 ${this._receiptScanning ? "Распознаю чек..." : `Чек: ${escapeHtml(this._receiptResult.store)}`}</span>
-                ${!this._receiptScanning ? `<button id="receipt-modal-close" class="icon-btn" type="button">✕</button>` : ""}
-              </div>
-              <div class="modal-body" style="overflow-y:auto">
-                ${
-                  this._receiptScanning
-                    ? `<div class="empty-state" style="border:none;padding:24px 8px">
-                        <div class="empty-icon">🧾</div>
-                        <div class="empty-title">Gemini читает позиции и цены с чека...</div>
-                        <div class="empty-sub">Обычно занимает 4–8 секунд</div>
-                      </div>`
-                    : `
-                      <div class="macro-row">
-                        <span class="macro-pill">🏪 ${escapeHtml(this._receiptResult.store)}</span>
-                        <span class="macro-pill">💰 Итого: ${escapeHtml(formatMoney(this._receiptResult.receipt_total, currency))}</span>
-                        <span class="macro-pill">📦 Позиций: ${(this._receiptResult.items || []).length}</span>
-                      </div>
-                      <div class="ing-list">
-                        ${(this._receiptResult.items || [])
-                          .map(
-                            (it, idx) => `
-                          <div class="rcpt-row">
-                            <input type="checkbox" data-rcpt-chk="${idx}" ${it.include ? "checked" : ""} />
-                            <div class="rcpt-main">
-                              <div class="rcpt-name">${escapeHtml(it.clean_name)} <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span></div>
-                              ${
-                                it.matched_item_name
-                                  ? `<div class="rcpt-match">🔗 Совпало со списком: ${escapeHtml(it.matched_item_name)}</div>`
-                                  : `<div class="who-tag">➕ Новая позиция в чек/историю</div>`
-                              }
-                            </div>
-                            <input class="rcpt-price" type="text" inputmode="decimal" data-rcpt-price="${idx}" value="${escapeHtml(it.price ?? "")}" />
-                          </div>
-                        `
-                          )
-                          .join("")}
-                      </div>
-                      <div class="modal-actions">
-                        <span class="who-tag">Цены попадут в историю и аналитику</span>
-                        <button id="btn-apply-receipt" class="btn-primary" type="button" ${this._receiptApplying ? "disabled" : ""}>
-                          ${this._receiptApplying ? "Сохраняю..." : "✅ Применить чек"}
-                        </button>
-                      </div>
-                    `
-                }
-              </div>
-            </div>
-          </div>`
-        : "";
-
-    let historyHtml = "";
-    if (this._activeTab === "history") {
-      const h = this._history;
-      const cats = h?.categories || categories;
-      const allCatalog = this._state?.catalog || [];
-      const histSubBar = `
-        <div class="period-pills" style="margin-bottom:12px">
-          <button class="period-pill ${this._historySubTab === "analytics" ? "active" : ""}" data-hist-sub="analytics">📈 Расходы и чеки</button>
-          <button class="period-pill ${this._historySubTab === "catalog" ? "active" : ""}" data-hist-sub="catalog">📦 Карточки продуктов (${allCatalog.length})</button>
-        </div>
-      `;
-
-      if (this._historySubTab === "catalog") {
-        const q = (this._catalogSearch || "").trim().toLowerCase().replace(/ё/g, "е");
-        const filtered = q
-          ? allCatalog.filter(
-              (c) =>
-                (c.normalized_name || "").includes(q) ||
-                (c.aliases || []).some((a) => String(a).toLowerCase().replace(/ё/g, "е").includes(q))
-            )
-          : allCatalog;
-        historyHtml = `
-          ${histSubBar}
-          <div class="quick-card">
-            <div class="quick-row">
-              <input id="cat-search-input" type="text" placeholder="Поиск по карточкам и синонимам (например: соль, паршута)..." value="${escapeHtml(this._catalogSearch)}" autocomplete="off" />
-            </div>
-            <div class="voice-hint">💡 Единый справочник: опечатки (вроде «сол» → «Соль») и синонимы автоматически склеиваются в одну карточку.</div>
-          </div>
-          ${
-            filtered.length
-              ? `<section class="cat-group">
-                  <div class="item-list">
-                    ${filtered
-                      .map((c) => {
-                        const meta = cats.find((x) => x.id === c.category) || { emoji: "📦", name: c.category };
-                        return `
-                          <div class="item-row">
-                            <div class="item-main" data-edit-cat="${c.id}">
-                              <div class="item-name">
-                                ${escapeHtml(meta.emoji)} ${escapeHtml(c.display_name)}
-                                ${c.is_packaged ? `<span class="who-tag">📦</span>` : ""}
-                              </div>
-                              <div class="item-meta">
-                                <span class="note-pill">${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)}</span>
-                                ${c.last_price ? `<span class="who-tag">💰 ${escapeHtml(formatMoney(c.last_price, currency))}</span>` : ""}
-                                ${c.kcal_100g ? `<span class="who-tag">🔥 ${c.kcal_100g} ккал</span>` : ""}
-                                ${(c.aliases || []).length ? `<span class="who-tag">≈ ${escapeHtml(c.aliases.join(", "))}</span>` : ""}
-                              </div>
-                            </div>
-                            <button class="btn-ghost" data-merge-cat="${c.id}" title="Объединить дубликат с другой карточкой">🔗</button>
-                            <button class="btn-ghost" data-edit-cat="${c.id}" title="Редактировать карточку">✏️</button>
-                          </div>
-                        `;
-                      })
-                      .join("")}
-                  </div>
-                </section>`
-              : `<div class="empty-state"><div class="empty-title">Карточек не найдено</div></div>`
-          }
-        `;
-      } else {
-      const periods = [
-        { days: 7, label: "7 дней" },
-        { days: 30, label: "30 дней" },
-        { days: 90, label: "90 дней" },
-        { days: 0, label: "Всё время" },
-      ];
-      const periodBar = `
-        ${histSubBar}
-        <div class="period-bar">
-          <div class="period-pills">
-            ${periods
-              .map(
-                (p) =>
-                  `<button class="period-pill ${this._historyDays === p.days ? "active" : ""}" data-days="${p.days}">${p.label}</button>`
-              )
-              .join("")}
-          </div>
-          <button id="btn-export-csv" class="btn-ghost">📥 CSV</button>
-        </div>
-      `;
-
-      if (this._historyLoading && !h) {
-        historyHtml = `${periodBar}<div class="empty-state"><div class="empty-title">⏳ Загружаю историю...</div></div>`;
-      } else if (!h || h.total_purchases === 0) {
-        historyHtml = `${periodBar}<div class="empty-state">
-          <div class="empty-icon">📊</div>
-          <div class="empty-title">История пока пуста</div>
-          <div class="empty-sub">Отмечайте купленные товары в Telegram или на вкладке «Список» — они автоматически попадут сюда для аналитики!</div>
-        </div>`;
-      } else {
-        const kpiHtml = `
-          <div class="kpi-grid">
-            <div class="kpi-card">
-              <div class="kpi-val">${h.total_purchases}</div>
-              <div class="kpi-lbl">Куплено позиций</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-val">${h.unique_products}</div>
-              <div class="kpi-lbl">Разных товаров</div>
-            </div>
-            <div class="kpi-card accent">
-              <div class="kpi-val">${h.total_spent > 0 ? escapeHtml(formatMoney(h.total_spent, currency)) : "—"}</div>
-              <div class="kpi-lbl">Расходы (${h.priced_count} с ценой)</div>
-            </div>
-          </div>
-        `;
-
-        const maxCatMetric = Math.max(
-          1,
-          ...(h.by_category || []).map((c) => (h.total_spent > 0 ? c.spent : c.count))
-        );
-        const catBarsHtml = (h.by_category || []).length
-          ? `<section class="cat-group">
-              <div class="cat-header">
-                <span class="cat-title">🏷️ По отделам</span>
-                <span class="cat-badge">${h.by_category.length}</span>
-              </div>
-              <div class="stats-body">
-                ${h.by_category
-                  .map((c) => {
-                    const meta = cats.find((x) => x.id === c.category) || { emoji: "📦", name: c.category };
-                    const metric = h.total_spent > 0 ? c.spent : c.count;
-                    const pct = Math.max(4, Math.round((metric / maxCatMetric) * 100));
-                    return `
-                      <div class="bar-row">
-                        <div class="bar-top">
-                          <span>${escapeHtml(meta.emoji)} ${escapeHtml(meta.name)}</span>
-                          <span class="bar-nums">
-                            ${c.spent > 0 ? `<b>${escapeHtml(formatMoney(c.spent, currency))}</b> · ` : ""}${c.count} шт.
-                          </span>
-                        </div>
-                        <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </section>`
-          : "";
-
-        const topHtml = (h.top_items || []).length
-          ? `<section class="cat-group">
-              <div class="cat-header">
-                <span class="cat-title">🏆 Топ покупок</span>
-                <span class="cat-badge">ТОП-${h.top_items.length}</span>
-              </div>
-              <div class="item-list">
-                ${h.top_items
-                  .map((t, idx) => {
-                    const meta = cats.find((x) => x.id === t.category) || { emoji: "📦" };
-                    return `
-                      <div class="item-row">
-                        <span class="rank-num">${idx + 1}</span>
-                        <div class="item-main">
-                          <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(t.name)}</div>
-                          <div class="item-meta">
-                            <span class="note-pill">${escapeHtml(t.total_qty_text)}</span>
-                            <span class="who-tag">брали ${t.times} раз</span>
-                          </div>
-                        </div>
-                        ${t.spent > 0 ? `<div class="spent-pill">${escapeHtml(formatMoney(t.spent, currency))}</div>` : ""}
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </section>`
-          : "";
-
-        // Группировка ленты по дням
-        const byDay = [];
-        const dayMap = new Map();
-        for (const e of h.entries || []) {
-          const dayLbl = formatLocalDay(e.bought_at);
-          if (!dayMap.has(dayLbl)) {
-            const arr = [];
-            dayMap.set(dayLbl, arr);
-            byDay.push([dayLbl, arr]);
-          }
-          dayMap.get(dayLbl).push(e);
-        }
-
-        const feedHtml = byDay
-          .map(([dayLbl, list]) => {
-            const daySum = list.reduce((acc, e) => acc + (Number(e.price) || 0), 0);
-            return `
-              <section class="cat-group">
-                <div class="cat-header">
-                  <span class="cat-title">📅 ${escapeHtml(dayLbl)}</span>
-                  <span class="cat-badge">${daySum > 0 ? `${escapeHtml(formatMoney(daySum, currency))} · ` : ""}${list.length}</span>
-                </div>
-                <div class="item-list">
-                  ${list
-                    .map((e) => {
-                      const meta = cats.find((x) => x.id === e.category) || { emoji: "📦" };
-                      const srcIcon = e.source === "telegram" ? "✈️ TG" : e.source === "alice" ? "🎙️ Алиса" : "🏠 HA";
-                      return `
-                        <div class="item-row">
-                          <div class="item-main">
-                            <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(e.name)} <span class="hist-qty">${escapeHtml(formatQtyNum(e.quantity))} ${escapeHtml(e.unit)}</span></div>
-                            <div class="item-meta">
-                              ${e.note ? `<span class="note-pill">${escapeHtml(e.note)}</span>` : ""}
-                              <span class="who-tag">${escapeHtml(formatLocalTime(e.bought_at))} · ${srcIcon}</span>
-                            </div>
-                          </div>
-                          <button class="price-btn ${e.price !== null ? "has-price" : ""}" data-hist-price-id="${e.id}" title="Указать или изменить цену">
-                            ${e.price !== null ? escapeHtml(formatMoney(e.price, currency)) : `+ ${escapeHtml(currency)}`}
-                          </button>
-                          <button class="del-mini" data-hist-del-id="${e.id}" title="Удалить из истории">×</button>
-                        </div>
-                      `;
-                    })
-                    .join("")}
-                </div>
-              </section>
-            `;
-          })
-          .join("");
-
-        const tripsList = h.trips || [];
-        const tripsHtml = tripsList.length
-          ? `<section class="cat-group">
-              <div class="cat-header">
-                <span class="cat-title">🧾 Завершённые походы (чеки)</span>
-                <span class="cat-badge">${tripsList.length}</span>
-              </div>
-              <div class="item-list">
-                ${tripsList
-                  .map((tr) => {
-                    const expanded = this._expandedTrips.has(tr.id);
-                    return `
-                      <div class="trip-wrap">
-                        <button class="trip-row" data-toggle-trip="${tr.id}">
-                          <div class="trip-left">
-                            <span class="trip-arrow">${expanded ? "▾" : "▸"}</span>
-                            <div>
-                              <div class="item-name">🧾 ${escapeHtml(tr.title)}</div>
-                              <div class="who-tag">${escapeHtml(formatLocalDay(tr.completed_at || tr.created_at))} · куплено ${tr.checked_count} из ${tr.total_count}</div>
-                            </div>
-                          </div>
-                          <div class="spent-pill">${tr.total_spent > 0 ? escapeHtml(formatMoney(tr.total_spent, currency)) : "без цен"}</div>
-                        </button>
-                        ${
-                          expanded
-                            ? `<div class="trip-items">
-                              ${(tr.items || [])
-                                .map((ti) => {
-                                  const meta = cats.find((x) => x.id === ti.category) || { emoji: "📦" };
-                                  return `<div class="trip-item-line">
-                                    <span>${ti.checked ? "✅" : "⬜"} ${escapeHtml(meta.emoji)} ${escapeHtml(ti.name)} — ${escapeHtml(formatQtyNum(ti.quantity))} ${escapeHtml(ti.unit)}</span>
-                                    <span class="trip-item-price">${ti.price !== null && ti.price !== undefined ? escapeHtml(formatMoney(ti.price, currency)) : "—"}</span>
-                                  </div>`;
-                                })
-                                .join("")}
-                            </div>`
-                            : ""
-                        }
-                      </div>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            </section>`
-          : "";
-
-        historyHtml = `${periodBar}${kpiHtml}${tripsHtml}${catBarsHtml}${topHtml}${feedHtml}`;
-      }
-      }
-    }
-
-    const catModalHtml = this._editingCatalog
-      ? `<div id="cat-modal-backdrop" class="modal-backdrop">
-          <div class="modal">
-            <div class="modal-header">
-              <span>📦 Карточка продукта</span>
-              <button id="cat-modal-close" class="icon-btn" type="button">✕</button>
-            </div>
-            <form id="cat-edit-form" class="modal-body">
-              <label class="field">
-                <span>Каноническое название</span>
-                <input name="display_name" type="text" required value="${escapeHtml(this._editingCatalog.display_name)}" />
-              </label>
-              <div class="row-2">
-                <label class="field">
-                  <span>Привычное кол-во</span>
-                  <input name="default_qty" type="text" inputmode="decimal" required value="${escapeHtml(formatQtyNum(this._editingCatalog.default_qty))}" />
-                </label>
-                <label class="field">
-                  <span>Единица</span>
-                  <select name="default_unit">
-                    ${units
-                      .map((u) => `<option value="${escapeHtml(u)}" ${this._editingCatalog.default_unit === u ? "selected" : ""}>${escapeHtml(u)}</option>`)
-                      .join("")}
-                  </select>
-                </label>
-              </div>
-              <div class="row-2">
-                <label class="field">
-                  <span>Отдел магазина</span>
-                  <select name="category">
-                    ${categories
-                      .map((c) => `<option value="${escapeHtml(c.id)}" ${this._editingCatalog.category === c.id ? "selected" : ""}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`)
-                      .join("")}
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Последняя цена (${escapeHtml(currency)})</span>
-                  <input name="last_price" type="text" inputmode="decimal" placeholder="Пусто" value="${this._editingCatalog.last_price !== null && this._editingCatalog.last_price !== undefined ? escapeHtml(this._editingCatalog.last_price) : ""}" />
-                </label>
-              </div>
-              <label class="field">
-                <span>Синонимы / варианты произношения (через запятую)</span>
-                <input name="aliases" type="text" placeholder="Например: паршута, картошка, сол" value="${escapeHtml((this._editingCatalog.aliases || []).join(", "))}" />
-              </label>
-              <label class="field">
-                <span>Заметка по умолчанию</span>
-                <input name="default_note" type="text" placeholder="Бренд, жирность..." value="${escapeHtml(this._editingCatalog.default_note || "")}" />
-              </label>
-              <label class="check-opt">
-                <input name="is_packaged" type="checkbox" ${this._editingCatalog.is_packaged ? "checked" : ""} />
-                <span>📦 Заводская упаковка / фасовка (для сравнения цен в аналитике)</span>
-              </label>
-              <div class="modal-actions">
-                <button id="btn-del-cat-card" type="button" class="btn-danger">🗑 Удалить</button>
-                <button type="submit" class="btn-primary">💾 Сохранить</button>
-              </div>
-            </form>
-          </div>
-        </div>`
-      : "";
-
-    const mergeModalHtml = this._mergingCatalog
-      ? `<div id="merge-modal-backdrop" class="modal-backdrop">
-          <div class="modal">
-            <div class="modal-header">
-              <span>🔗 Объединить дубликат</span>
-              <button id="merge-modal-close" class="icon-btn" type="button">✕</button>
-            </div>
-            <form id="merge-cat-form" class="modal-body">
-              <div class="menu-desc">
-                Объединить карточку <b>«${escapeHtml(this._mergingCatalog.display_name)}»</b> в правильную карточку.
-                Вся история, списки и синонимы склеятся, а слово «${escapeHtml(this._mergingCatalog.display_name.toLowerCase())}» станет синонимом — в будущем опечатка сама исправится!
-              </div>
-              <label class="field">
-                <span>В какую карточку объединить:</span>
-                <select name="target_id" required>
-                  ${(this._state?.catalog || [])
-                    .filter((c) => c.id !== this._mergingCatalog.id)
-                    .map((c) => `<option value="${c.id}">${escapeHtml(c.display_name)} (${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)})</option>`)
-                    .join("")}
-                </select>
-              </label>
-              <div class="modal-actions">
-                <span></span>
-                <button type="submit" class="btn-primary">🔗 Объединить</button>
-              </div>
-            </form>
-          </div>
-        </div>`
-      : "";
-
-    const buyModalHtml = this._buyingItem
-      ? `<div id="buy-modal-backdrop" class="modal-backdrop">
-          <div class="modal">
-            <div class="modal-header">
-              <span>💰 Куплено: ${escapeHtml(this._buyingItem.name)}</span>
-              <button id="buy-modal-close" class="icon-btn" type="button">✕</button>
-            </div>
-            <form id="buy-form" class="modal-body">
-              <div class="row-2">
-                <label class="field">
-                  <span>Цена (${escapeHtml(currency)})</span>
-                  <input
-                    name="price"
-                    type="text"
-                    inputmode="decimal"
-                    placeholder="Например: 1850"
-                    value="${this._buyingItem.last_price !== null && this._buyingItem.last_price !== undefined ? escapeHtml(this._buyingItem.last_price) : ""}"
-                  />
-                </label>
-                <label class="field">
-                  <span>Кол-во (${escapeHtml(this._buyingItem.unit)})</span>
-                  <input
-                    name="quantity"
-                    type="text"
-                    inputmode="decimal"
-                    value="${escapeHtml(formatQtyNum(this._buyingItem.quantity))}"
-                  />
-                </label>
-              </div>
-              ${
-                this._buyingItem.last_price !== null && this._buyingItem.last_price !== undefined
-                  ? `<div class="modal-hint">💡 Подставлена прошлая цена (${escapeHtml(formatMoney(this._buyingItem.last_price, currency))}) — можно сразу нажать «Куплено» или поправить.</div>`
-                  : `<div class="modal-hint">💡 Цена попадёт в аналитику расходов и запомнится на будущее.</div>`
-              }
-              <div class="modal-actions">
-                <button id="btn-buy-no-price" type="button" class="btn-ghost">⏭️ Без цены</button>
-                <button type="submit" class="btn-primary">✅ В купленное</button>
-              </div>
-            </form>
-          </div>
-        </div>`
-      : "";
-
-    const newListModalHtml = this._newListModal
-      ? `<div id="new-list-backdrop" class="modal-backdrop">
-          <div class="modal">
-            <div class="modal-header">
-              <span>➕ Новый список покупок</span>
-              <button id="new-list-close" class="icon-btn" type="button">✕</button>
-            </div>
-            <form id="new-list-form" class="modal-body">
-              <label class="field">
-                <span>Название (можно оставить пустым — подставится дата)</span>
-                <input name="title" type="text" placeholder="Например: Magnum, Базар, Аптека..." />
-              </label>
-              <label class="check-opt">
-                <input name="close_previous" type="checkbox" checked />
-                <span>Завершить текущий список «${escapeHtml(currentList?.title || "")}» и убрать в архив чеков</span>
-              </label>
-              ${
-                unchecked.length > 0
-                  ? `<label class="check-opt">
-                      <input name="carry_over" type="checkbox" />
-                      <span>Перенести некупленные товары (${unchecked.length} шт.) в новый список</span>
-                    </label>`
-                  : ""
-              }
-              <div class="modal-hint">💡 В Telegram автоматически откроется новый чистый пост для этого списка.</div>
-              <div class="modal-actions">
-                <span></span>
-                <button type="submit" class="btn-primary">➕ Создать список</button>
-              </div>
-            </form>
-          </div>
-        </div>`
-      : "";
-
-    const histModalHtml = this._editingHistoryEntry
-      ? `<div id="hist-modal-backdrop" class="modal-backdrop">
-          <div class="modal">
-            <div class="modal-header">
-              <span>💰 Цена: ${escapeHtml(this._editingHistoryEntry.name)}</span>
-              <button id="hist-modal-close" class="icon-btn" type="button">✕</button>
-            </div>
-            <form id="hist-price-form" class="modal-body">
-              <label class="field">
-                <span>Стоимость покупки (${escapeHtml(currency)})</span>
-                <input name="price" type="text" inputmode="decimal" placeholder="Например: 1850" value="${this._editingHistoryEntry.price !== null && this._editingHistoryEntry.price !== undefined ? escapeHtml(this._editingHistoryEntry.price) : ""}" autofocus />
-              </label>
-              <label class="field">
-                <span>Заметка (магазин, бренд)</span>
-                <input name="note" type="text" placeholder="Например: Magnum, акция" value="${escapeHtml(this._editingHistoryEntry.note || "")}" />
-              </label>
-              <div class="modal-hint">Оставьте цену пустой, чтобы очистить сумму.</div>
-              <div class="modal-actions">
-                <span></span>
-                <button type="submit" class="btn-primary">💾 Сохранить</button>
-              </div>
-            </form>
-          </div>
-        </div>`
-      : "";
-
-    const modalHtml = this._editingItem
-      ? `<div id="modal-backdrop" class="modal-backdrop">
-          <div class="modal">
-            <div class="modal-header">
-              <span>✏️ Редактировать позицию</span>
-              <button id="modal-close" class="icon-btn" type="button">✕</button>
-            </div>
-            <form id="edit-form" class="modal-body">
-              <label class="field">
-                <span>Название</span>
-                <input name="name" type="text" required value="${escapeHtml(this._editingItem.name)}" />
-              </label>
-              <div class="row-2">
-                <label class="field">
-                  <span>Количество / вес</span>
-                  <input name="quantity" type="text" inputmode="decimal" required value="${escapeHtml(formatQtyNum(this._editingItem.quantity))}" />
-                </label>
-                <label class="field">
-                  <span>Единица</span>
-                  <select name="unit">
-                    ${units
-                      .map(
-                        (u) =>
-                          `<option value="${escapeHtml(u)}" ${this._editingItem.unit === u ? "selected" : ""}>${escapeHtml(u)}</option>`
-                      )
-                      .join("")}
-                  </select>
-                </label>
-              </div>
-              <div class="unit-chips">
-                ${["шт", "кг", "г", "л", "мл", "уп", "пач", "бух", "пуч"]
-                  .map(
-                    (u) =>
-                      `<button type="button" class="unit-chip ${this._editingItem.unit === u ? "active" : ""}" data-unit-chip="${escapeHtml(u)}">${escapeHtml(u)}</button>`
-                  )
-                  .join("")}
-              </div>
-              <label class="field">
-                <span>Отдел магазина</span>
-                <select name="category">
-                  ${categories
-                    .map(
-                      (c) =>
-                        `<option value="${escapeHtml(c.id)}" ${this._editingItem.category === c.id ? "selected" : ""}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`
-                    )
-                    .join("")}
-                </select>
-              </label>
-              <label class="field">
-                <span>Заметка (бренд, жирность, детали)</span>
-                <input name="note" type="text" placeholder="Например: 3.2%, Простоквашино, спелые..." value="${escapeHtml(this._editingItem.note || "")}" />
-              </label>
-              <div class="modal-hint">💡 Изменения запомнятся — в следующий раз Алиса подставит их сама.</div>
-              <div class="modal-actions">
-                <button id="btn-delete-item" type="button" class="btn-danger">🗑 Удалить</button>
-                <button type="submit" class="btn-primary">💾 Сохранить</button>
-              </div>
-            </form>
-          </div>
-        </div>`
-      : "";
+    const modalsHtml = renderModals(this, ctx);
 
     this.shadowRoot.innerHTML = `
-      <style>
-        :host {
-          display: block;
-          font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif);
-          color: var(--primary-text-color, #212121);
-          box-sizing: border-box;
-        }
-        * { box-sizing: border-box; }
-        .wrap {
-          max-width: 820px;
-          margin: 0 auto;
-          padding: 12px 12px 64px;
-        }
-        .header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
-          flex-wrap: wrap;
-          margin-bottom: 14px;
-        }
-        .header-left {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-        .title {
-          font-size: 22px;
-          font-weight: 700;
-          letter-spacing: -0.02em;
-        }
-        .count-badge {
-          background: var(--primary-color, #03a9f4);
-          color: #fff;
-          font-size: 13px;
-          font-weight: 700;
-          padding: 3px 10px;
-          border-radius: 999px;
-        }
-        .header-actions {
-          display: flex;
-          gap: 6px;
-          flex-wrap: wrap;
-        }
-        .btn-ghost {
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
-          background: var(--card-background-color, #fff);
-          color: var(--primary-text-color, #212121);
-          padding: 7px 11px;
-          border-radius: 10px;
-          font-size: 13px;
-          font-weight: 500;
-          cursor: pointer;
-        }
-        .btn-ghost:active { transform: scale(0.97); }
-        .quick-card {
-          background: var(--card-background-color, #fff);
-          border-radius: 16px;
-          padding: 12px;
-          box-shadow: var(--ha-card-box-shadow, 0 2px 8px rgba(0,0,0,0.06));
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
-          margin-bottom: 14px;
-        }
-        .quick-row {
-          display: flex;
-          gap: 8px;
-        }
-        #quick-input {
-          flex: 1;
-          min-width: 0;
-          padding: 11px 14px;
-          border-radius: 12px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
-          background: var(--primary-background-color, #f5f5f5);
-          color: var(--primary-text-color, #212121);
-          font-size: 15px;
-          outline: none;
-        }
-        #quick-input:focus {
-          border-color: var(--primary-color, #03a9f4);
-        }
-        .btn-primary {
-          border: none;
-          background: var(--primary-color, #03a9f4);
-          color: #fff;
-          padding: 11px 16px;
-          border-radius: 12px;
-          font-size: 14px;
-          font-weight: 600;
-          cursor: pointer;
-          white-space: nowrap;
-        }
-        .btn-primary:disabled { opacity: 0.6; }
-        .voice-hint {
-          margin-top: 7px;
-          font-size: 12px;
-          color: var(--secondary-text-color, #757575);
-        }
-        .error-banner {
-          background: rgba(244, 67, 54, 0.12);
-          color: #e53935;
-          border: 1px solid rgba(244, 67, 54, 0.3);
-          padding: 10px 14px;
-          border-radius: 12px;
-          margin-bottom: 12px;
-          font-size: 13px;
-        }
-        .frequent-bar {
-          margin-bottom: 14px;
-        }
-        .section-label {
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--secondary-text-color, #757575);
-          margin-bottom: 7px;
-          text-transform: uppercase;
-          letter-spacing: 0.04em;
-        }
-        .chips {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 6px;
-        }
-        .chip {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 6px 11px;
-          border-radius: 999px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
-          background: var(--card-background-color, #fff);
-          color: var(--primary-text-color, #212121);
-          font-size: 13px;
-          cursor: pointer;
-        }
-        .chip:active { transform: scale(0.96); }
-        .chip-qty {
-          font-size: 11px;
-          color: var(--secondary-text-color, #757575);
-        }
-        .cat-group {
-          background: var(--card-background-color, #fff);
-          border-radius: 16px;
-          margin-bottom: 12px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
-          overflow: hidden;
-          box-shadow: var(--ha-card-box-shadow, 0 2px 6px rgba(0,0,0,0.04));
-        }
-        .cat-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 10px 14px;
-          background: rgba(128, 128, 128, 0.07);
-          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
-        }
-        .cat-title {
-          font-size: 14px;
-          font-weight: 700;
-        }
-        .cat-badge {
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--secondary-text-color, #757575);
-        }
-        .item-list {
-          display: flex;
-          flex-direction: column;
-        }
-        .item-row {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          padding: 10px 12px;
-          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.12));
-        }
-        .item-row:last-child { border-bottom: none; }
-        .item-row.is-checked { opacity: 0.58; }
-        .item-row.is-checked .item-name { text-decoration: line-through; }
-        .check-btn {
-          background: none;
-          border: none;
-          padding: 4px;
-          cursor: pointer;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          flex-shrink: 0;
-        }
-        .check-circle {
-          width: 26px;
-          height: 26px;
-          border-radius: 50%;
-          border: 2px solid var(--primary-color, #03a9f4);
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          font-size: 14px;
-          font-weight: 700;
-          color: #fff;
-        }
-        .check-circle.checked {
-          background: #43a047;
-          border-color: #43a047;
-        }
-        .item-main {
-          flex: 1;
-          min-width: 0;
-          cursor: pointer;
-          padding: 2px 0;
-        }
-        .item-name {
-          font-size: 16px;
-          font-weight: 600;
-          line-height: 1.25;
-          word-break: break-word;
-        }
-        .item-meta {
-          display: flex;
-          flex-wrap: wrap;
-          align-items: center;
-          gap: 6px;
-          margin-top: 3px;
-        }
-        .note-pill {
-          font-size: 12px;
-          padding: 1px 7px;
-          border-radius: 6px;
-          background: rgba(3, 169, 244, 0.12);
-          color: var(--primary-color, #0288d1);
-        }
-        .who-tag {
-          font-size: 11px;
-          color: var(--secondary-text-color, #888);
-        }
-        .stepper {
-          display: flex;
-          align-items: center;
-          gap: 4px;
-          flex-shrink: 0;
-        }
-        .step-btn {
-          width: 32px;
-          height: 32px;
-          border-radius: 9px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
-          background: var(--primary-background-color, #f5f5f5);
-          color: var(--primary-text-color, #212121);
-          font-size: 18px;
-          line-height: 1;
-          cursor: pointer;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-        }
-        .step-btn:active { transform: scale(0.92); }
-        .qty-pill {
-          min-width: 58px;
-          padding: 6px 8px;
-          border-radius: 9px;
-          border: 1px solid transparent;
-          background: rgba(128, 128, 128, 0.1);
-          color: var(--primary-text-color, #212121);
-          font-size: 13px;
-          font-weight: 700;
-          cursor: pointer;
-          text-align: center;
-        }
-        .qty-readonly {
-          font-size: 13px;
-          color: var(--secondary-text-color, #888);
-          flex-shrink: 0;
-          display: flex;
-          align-items: center;
-          gap: 6px;
-        }
-        .bought-price-tag {
-          font-size: 12px;
-          font-weight: 700;
-          padding: 2px 7px;
-          border-radius: 7px;
-          background: rgba(67, 160, 71, 0.14);
-          color: #2e7d32;
-        }
-        .empty-state {
-          text-align: center;
-          padding: 42px 18px;
-          background: var(--card-background-color, #fff);
-          border-radius: 16px;
-          border: 1px dashed var(--divider-color, rgba(128,128,128,0.35));
-          margin-bottom: 14px;
-        }
-        .empty-icon { font-size: 40px; margin-bottom: 8px; }
-        .empty-title { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
-        .empty-sub { font-size: 13px; color: var(--secondary-text-color, #757575); }
-        .checked-section {
-          margin-top: 18px;
-        }
-        .checked-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          margin-bottom: 8px;
-        }
-        .checked-toggle {
-          background: none;
-          border: none;
-          color: var(--secondary-text-color, #757575);
-          font-size: 14px;
-          font-weight: 600;
-          cursor: pointer;
-          padding: 4px 2px;
-        }
-        .btn-danger-ghost {
-          background: none;
-          border: 1px solid rgba(229, 57, 53, 0.35);
-          color: #e53935;
-          padding: 5px 10px;
-          border-radius: 9px;
-          font-size: 12px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .checked-list {
-          background: var(--card-background-color, #fff);
-          border-radius: 14px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.16));
-          overflow: hidden;
-        }
-        .modal-backdrop {
-          position: fixed;
-          inset: 0;
-          background: rgba(0, 0, 0, 0.55);
-          display: flex;
-          align-items: flex-end;
-          justify-content: center;
-          z-index: 999;
-          padding: 12px;
-        }
-        @media (min-width: 600px) {
-          .modal-backdrop { align-items: center; }
-        }
-        .modal {
-          width: 100%;
-          max-width: 460px;
-          background: var(--card-background-color, #fff);
-          color: var(--primary-text-color, #212121);
-          border-radius: 18px;
-          box-shadow: 0 12px 36px rgba(0,0,0,0.35);
-          overflow: hidden;
-        }
-        .modal-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 14px 16px;
-          font-size: 16px;
-          font-weight: 700;
-          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.2));
-        }
-        .icon-btn {
-          background: none;
-          border: none;
-          font-size: 18px;
-          color: var(--secondary-text-color, #757575);
-          cursor: pointer;
-          padding: 4px 8px;
-        }
-        .modal-body {
-          padding: 14px 16px 16px;
-          display: flex;
-          flex-direction: column;
-          gap: 12px;
-        }
-        .field {
-          display: flex;
-          flex-direction: column;
-          gap: 5px;
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--secondary-text-color, #757575);
-        }
-        .field input, .field select {
-          padding: 10px 12px;
-          border-radius: 10px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
-          background: var(--primary-background-color, #f5f5f5);
-          color: var(--primary-text-color, #212121);
-          font-size: 15px;
-        }
-        .row-2 {
-          display: grid;
-          grid-template-columns: 1fr 1fr;
-          gap: 10px;
-        }
-        .unit-chips {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 6px;
-          margin-top: -4px;
-        }
-        .unit-chip {
-          padding: 5px 10px;
-          border-radius: 8px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
-          background: var(--primary-background-color, #f5f5f5);
-          color: var(--primary-text-color, #212121);
-          font-size: 12px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .unit-chip.active {
-          background: var(--primary-color, #03a9f4);
-          color: #fff;
-          border-color: var(--primary-color, #03a9f4);
-        }
-        .modal-hint {
-          font-size: 12px;
-          color: var(--secondary-text-color, #757575);
-        }
-        .modal-actions {
-          display: flex;
-          justify-content: space-between;
-          gap: 10px;
-          margin-top: 4px;
-        }
-        .btn-danger {
-          border: none;
-          background: rgba(229, 57, 53, 0.14);
-          color: #e53935;
-          padding: 11px 14px;
-          border-radius: 12px;
-          font-size: 14px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .toast {
-          position: fixed;
-          bottom: 20px;
-          left: 50%;
-          transform: translateX(-50%);
-          background: rgba(30, 30, 30, 0.92);
-          color: #fff;
-          padding: 10px 18px;
-          border-radius: 999px;
-          font-size: 13px;
-          font-weight: 600;
-          z-index: 1000;
-          box-shadow: 0 4px 16px rgba(0,0,0,0.3);
-        }
-        .tabs {
-          display: grid;
-          grid-template-columns: repeat(3, 1fr);
-          gap: 6px;
-          background: rgba(128, 128, 128, 0.12);
-          padding: 4px;
-          border-radius: 13px;
-          margin-bottom: 14px;
-        }
-        .tab-btn {
-          border: none;
-          background: transparent;
-          color: var(--secondary-text-color, #757575);
-          padding: 9px 6px;
-          border-radius: 10px;
-          font-size: 13px;
-          font-weight: 600;
-          cursor: pointer;
-          white-space: nowrap;
-        }
-        .tab-btn.active {
-          background: var(--card-background-color, #fff);
-          color: var(--primary-text-color, #212121);
-          box-shadow: 0 1px 4px rgba(0,0,0,0.12);
-        }
-        .period-bar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          flex-wrap: wrap;
-          margin-bottom: 12px;
-        }
-        .period-pills {
-          display: flex;
-          gap: 6px;
-          flex-wrap: wrap;
-        }
-        .period-pill {
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
-          background: var(--card-background-color, #fff);
-          color: var(--primary-text-color, #212121);
-          padding: 6px 12px;
-          border-radius: 999px;
-          font-size: 13px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .period-pill.active {
-          background: var(--primary-color, #03a9f4);
-          color: #fff;
-          border-color: var(--primary-color, #03a9f4);
-        }
-        .kpi-grid {
-          display: grid;
-          grid-template-columns: repeat(3, 1fr);
-          gap: 8px;
-          margin-bottom: 12px;
-        }
-        .kpi-card {
-          background: var(--card-background-color, #fff);
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
-          border-radius: 14px;
-          padding: 12px 10px;
-          text-align: center;
-        }
-        .kpi-card.accent {
-          border-color: rgba(3, 169, 244, 0.35);
-          background: rgba(3, 169, 244, 0.06);
-        }
-        .kpi-val {
-          font-size: 18px;
-          font-weight: 800;
-          line-height: 1.2;
-        }
-        .kpi-lbl {
-          font-size: 11px;
-          color: var(--secondary-text-color, #757575);
-          margin-top: 4px;
-        }
-        .stats-body {
-          padding: 10px 14px;
-          display: flex;
-          flex-direction: column;
-          gap: 10px;
-        }
-        .bar-row {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .bar-top {
-          display: flex;
-          justify-content: space-between;
-          font-size: 13px;
-          gap: 8px;
-        }
-        .bar-nums {
-          color: var(--secondary-text-color, #757575);
-          white-space: nowrap;
-        }
-        .bar-track {
-          height: 7px;
-          background: rgba(128, 128, 128, 0.14);
-          border-radius: 999px;
-          overflow: hidden;
-        }
-        .bar-fill {
-          height: 100%;
-          background: var(--primary-color, #03a9f4);
-          border-radius: 999px;
-        }
-        .rank-num {
-          width: 24px;
-          height: 24px;
-          border-radius: 50%;
-          background: rgba(128,128,128,0.14);
-          font-size: 12px;
-          font-weight: 700;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          flex-shrink: 0;
-        }
-        .spent-pill {
-          font-size: 13px;
-          font-weight: 700;
-          color: var(--primary-color, #0288d1);
-          white-space: nowrap;
-        }
-        .hist-qty {
-          font-size: 13px;
-          font-weight: 500;
-          color: var(--secondary-text-color, #757575);
-          margin-left: 4px;
-        }
-        .price-btn {
-          border: 1px dashed var(--divider-color, rgba(128,128,128,0.4));
-          background: transparent;
-          color: var(--secondary-text-color, #757575);
-          padding: 6px 10px;
-          border-radius: 10px;
-          font-size: 13px;
-          font-weight: 600;
-          cursor: pointer;
-          white-space: nowrap;
-        }
-        .price-btn.has-price {
-          border-style: solid;
-          border-color: rgba(67, 160, 71, 0.4);
-          background: rgba(67, 160, 71, 0.1);
-          color: #2e7d32;
-        }
-        .del-mini {
-          border: none;
-          background: none;
-          color: var(--secondary-text-color, #999);
-          font-size: 18px;
-          padding: 4px 6px;
-          cursor: pointer;
-        }
-        .list-bar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          flex-wrap: wrap;
-          margin-bottom: 10px;
-        }
-        .list-bar-left {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-          flex-wrap: wrap;
-        }
-        .list-current-name {
-          font-size: 15px;
-          font-weight: 700;
-        }
-        .list-pill {
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
-          background: var(--card-background-color, #fff);
-          color: var(--primary-text-color, #212121);
-          padding: 5px 11px;
-          border-radius: 999px;
-          font-size: 13px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .list-pill.active {
-          background: var(--primary-color, #03a9f4);
-          color: #fff;
-          border-color: var(--primary-color, #03a9f4);
-        }
-        .icon-mini {
-          border: none;
-          background: none;
-          font-size: 14px;
-          cursor: pointer;
-          padding: 3px 5px;
-        }
-        .btn-new-list {
-          border: 1px solid var(--primary-color, #03a9f4);
-          background: rgba(3, 169, 244, 0.08);
-          color: var(--primary-color, #0288d1);
-          padding: 6px 12px;
-          border-radius: 10px;
-          font-size: 13px;
-          font-weight: 600;
-          cursor: pointer;
-        }
-        .done-banner {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          flex-wrap: wrap;
-          background: rgba(67, 160, 71, 0.12);
-          border: 1px solid rgba(67, 160, 71, 0.35);
-          border-radius: 14px;
-          padding: 12px 14px;
-          margin-bottom: 12px;
-          font-size: 14px;
-        }
-        .done-sub {
-          font-size: 12px;
-          color: var(--secondary-text-color, #666);
-          margin-top: 3px;
-        }
-        .check-opt {
-          display: flex;
-          align-items: flex-start;
-          gap: 8px;
-          font-size: 13px;
-          cursor: pointer;
-        }
-        .check-opt input { margin-top: 2px; }
-        .trip-wrap {
-          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.12));
-        }
-        .trip-wrap:last-child { border-bottom: none; }
-        .trip-row {
-          width: 100%;
-          border: none;
-          background: transparent;
-          color: inherit;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 10px;
-          padding: 11px 14px;
-          cursor: pointer;
-          text-align: left;
-        }
-        .trip-left {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-        }
-        .trip-arrow {
-          font-size: 13px;
-          color: var(--secondary-text-color, #757575);
-        }
-        .trip-items {
-          background: rgba(128, 128, 128, 0.05);
-          padding: 6px 14px 10px 32px;
-          display: flex;
-          flex-direction: column;
-          gap: 5px;
-        }
-        .trip-item-line {
-          display: flex;
-          justify-content: space-between;
-          gap: 8px;
-          font-size: 13px;
-        }
-        .trip-item-price {
-          font-weight: 600;
-          color: var(--secondary-text-color, #757575);
-          white-space: nowrap;
-        }
-        .compact-select {
-          padding: 10px 8px;
-          border-radius: 12px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
-          background: var(--primary-background-color, #f5f5f5);
-          color: var(--primary-text-color, #212121);
-          font-size: 13px;
-        }
-        .menu-body {
-          padding: 12px 14px 14px;
-        }
-        .menu-desc {
-          font-size: 13px;
-          color: var(--secondary-text-color, #666);
-          line-height: 1.4;
-          margin-bottom: 8px;
-        }
-        .macro-row {
-          display: flex;
-          flex-wrap: wrap;
-          gap: 6px;
-          margin-bottom: 8px;
-        }
-        .macro-pill {
-          font-size: 12px;
-          font-weight: 600;
-          padding: 4px 9px;
-          border-radius: 8px;
-          background: rgba(3, 169, 244, 0.1);
-          color: var(--primary-color, #0288d1);
-        }
-        .ing-list {
-          display: flex;
-          flex-direction: column;
-          gap: 7px;
-          margin-bottom: 12px;
-        }
-        .ing-row {
-          display: flex;
-          align-items: flex-start;
-          gap: 8px;
-          font-size: 14px;
-          cursor: pointer;
-        }
-        .ing-row input { margin-top: 3px; }
-        .menu-actions {
-          display: flex;
-          justify-content: space-between;
-          gap: 8px;
-          flex-wrap: wrap;
-          margin-bottom: 10px;
-        }
-        .steps-box, .dish-card {
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
-          border-radius: 11px;
-          padding: 8px 11px;
-          margin-bottom: 8px;
-        }
-        .steps-box summary, .dish-card summary {
-          cursor: pointer;
-          font-size: 13px;
-          font-weight: 600;
-          display: flex;
-          justify-content: space-between;
-          gap: 8px;
-        }
-        .steps-list {
-          margin: 8px 0 2px;
-          padding-left: 18px;
-          font-size: 13px;
-          line-height: 1.45;
-        }
-        .steps-list li { margin-bottom: 5px; }
-        .dish-inner { padding-top: 8px; }
-        .rcpt-row {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          padding: 6px 0;
-          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
-        }
-        .rcpt-main { flex: 1; min-width: 0; }
-        .rcpt-name { font-size: 14px; font-weight: 600; }
-        .rcpt-match { font-size: 11px; color: #2e7d32; font-weight: 600; }
-        .rcpt-price {
-          width: 78px;
-          padding: 6px 8px;
-          border-radius: 8px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.35));
-          background: var(--primary-background-color, #f5f5f5);
-          color: var(--primary-text-color, #212121);
-          font-size: 13px;
-          font-weight: 700;
-          text-align: right;
-        }
-        .suggest-box {
-          display: none;
-          flex-direction: column;
-          margin-top: 8px;
-          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
-          border-radius: 12px;
-          overflow: hidden;
-          background: var(--primary-background-color, #fafafa);
-        }
-        .suggest-item {
-          border: none;
-          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
-          background: transparent;
-          color: var(--primary-text-color, #212121);
-          padding: 9px 12px;
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          gap: 8px;
-          font-size: 14px;
-          cursor: pointer;
-          text-align: left;
-        }
-        .suggest-item:last-child { border-bottom: none; }
-      </style>
+      <style>${CARD_STYLES}</style>
 
       <input id="receipt-file-input" type="file" accept="image/*" style="display:none" />
 
@@ -3130,44 +3209,10 @@ class AliceShoppingCard extends HTMLElement {
 
         ${this._error ? `<div class="error-banner">⚠️ ${escapeHtml(this._error)}</div>` : ""}
 
-        ${
-          this._activeTab === "list"
-            ? `${listBarHtml}
-              ${allDoneBannerHtml}
-              <div class="quick-card">
-                <div class="quick-row">
-                  <input
-                    id="quick-input"
-                    type="text"
-                    placeholder="Добавить: хлеб, 2 л молока, сыр 300 г..."
-                    value="${escapeHtml(this._quickText)}"
-                    autocomplete="off"
-                  />
-                  <button id="quick-btn" class="btn-primary" ${this._busy ? "disabled" : ""}>
-                    ${this._busy ? "..." : "Добавить"}
-                  </button>
-                </div>
-                <div id="quick-suggestions" class="suggest-box"></div>
-                <div class="voice-hint">
-                  🎙️ Голосом: «Алиса, попроси <b>${escapeHtml(this._state?.skill_name || title)}</b> добавить ...» или «сколько калорий в ...»
-                </div>
-              </div>
-              ${frequentHtml}
-              ${activeHtml}
-              ${checkedHtml}`
-            : this._activeTab === "menu"
-            ? menuHtml
-            : historyHtml
-        }
+        ${activeBodyHtml}
       </div>
 
-      ${modalHtml}
-      ${buyModalHtml}
-      ${newListModalHtml}
-      ${histModalHtml}
-      ${catModalHtml}
-      ${mergeModalHtml}
-      ${receiptModalHtml}
+      ${modalsHtml}
       ${this._toast ? `<div class="toast">${escapeHtml(this._toast)}</div>` : ""}
     `;
 
@@ -3185,3 +3230,5 @@ window.customCards.push({
   name: "Alice Shopping (Купить пожрать)",
   description: "Семейный список покупок с Алисой, весами, отделами и Telegram",
 });
+
+})();

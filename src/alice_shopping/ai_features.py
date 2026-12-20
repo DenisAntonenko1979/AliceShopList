@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -116,6 +118,16 @@ class CulinaryAIService:
         self.settings = settings
         self.db = db
         self._client = None
+        self._stats_lock = threading.Lock()
+        self._stats: dict[str, Any] = {
+            "calls_total": 0,
+            "calls_ok": 0,
+            "calls_failed": 0,
+            "cache_hits": 0,
+            "total_latency_ms": 0.0,
+            "last_model": None,
+            "last_error": None,
+        }
         if settings.gemini_api_key:
             try:
                 from google import genai
@@ -123,6 +135,21 @@ class CulinaryAIService:
                 self._client = genai.Client(api_key=settings.gemini_api_key)
             except Exception as exc:
                 logger.warning("CulinaryAIService: failed to init Gemini client: %s", exc)
+
+    def get_stats(self) -> dict[str, Any]:
+        with self._stats_lock:
+            ok = self._stats["calls_ok"]
+            avg_ms = round(self._stats["total_latency_ms"] / ok, 1) if ok > 0 else 0.0
+            return {
+                "enabled": self._client is not None,
+                "calls_total": self._stats["calls_total"],
+                "calls_ok": ok,
+                "calls_failed": self._stats["calls_failed"],
+                "cache_hits": self._stats["cache_hits"],
+                "avg_latency_ms": avg_ms,
+                "last_model": self._stats["last_model"],
+                "last_error": self._stats["last_error"],
+            }
 
     def _ensure_client(self):
         if self._client is None:
@@ -166,10 +193,14 @@ class CulinaryAIService:
             if m and m not in candidates:
                 candidates.append(m)
 
+        with self._stats_lock:
+            self._stats["calls_total"] += 1
+
         last_err: Exception | None = None
+        started = time.perf_counter()
         for m in candidates:
             try:
-                return await asyncio.wait_for(
+                result = await asyncio.wait_for(
                     asyncio.to_thread(
                         self._call_single_model_sync,
                         model=m,
@@ -179,10 +210,20 @@ class CulinaryAIService:
                     ),
                     timeout=per_model_timeout,
                 )
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                with self._stats_lock:
+                    self._stats["calls_ok"] += 1
+                    self._stats["total_latency_ms"] += elapsed_ms
+                    self._stats["last_model"] = m
+                    self._stats["last_error"] = None
+                return result
             except Exception as exc:
                 last_err = exc
                 logger.warning("Gemini model %s failed (%s), switching to next fallback", m, exc)
         assert last_err is not None
+        with self._stats_lock:
+            self._stats["calls_failed"] += 1
+            self._stats["last_error"] = str(last_err)[:240]
         raise last_err
 
     async def generate_recipe(self, query: str, servings: int = 4) -> dict[str, Any]:
@@ -271,6 +312,8 @@ class CulinaryAIService:
         # 1. Проверяем кеш в item_catalog
         cat = self.db.find_catalog_entry(clean)
         if cat and cat.get("kcal_100g") is not None:
+            with self._stats_lock:
+                self._stats["cache_hits"] += 1
             return {
                 "product": cat["display_name"],
                 "kcal_100g": cat["kcal_100g"],

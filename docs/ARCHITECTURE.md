@@ -43,30 +43,56 @@ AliceShopList/
 │   ├── ARCHITECTURE.md                # Этот файл
 │   ├── GLOSSARY.md                    # Словарь терминов и голосовых команд
 │   └── ROADMAP.md                     # План рефакторинга и развития
+├── frontend/                          # Исходники Lovelace-карточки (модульно)
+│   ├── utils.js                       # Форматирование, ресайз фото чека, шаги весов
+│   ├── styles.js                      # CSS-стили Shadow DOM
+│   ├── card.js                        # Web Component AliceShoppingCard (логика + события)
+│   └── views/
+│       ├── list_view.js               # Вкладка «Список» (походы, автодополнение, отделы)
+│       ├── menu_view.js               # Вкладка «Меню и НГ» (рецепты, Новый год, КБЖУ)
+│       ├── history_view.js            # Вкладка «История» (аналитика, чеки, Карточки)
+│       └── modals.js                  # Все модальные окна (цена, карточка, чек, слияние)
+├── scripts/
+│   └── build_card.py                  # Zero-dependency сборщик frontend/ → ha/www/alice-shopping-card.js
 ├── ha/
 │   ├── custom_components/
 │   │   └── alice_shopping/
 │   │       ├── __init__.py            # HTTP-прокси (webhook + UI API, таймаут 60 с)
 │   │       └── manifest.json
 │   ├── www/
-│   │   └── alice-shopping-card.js     # Нативный веб-компонент дашборда (Shadow DOM)
+│   │   └── alice-shopping-card.js     # Собранный единый бандл дашборда (IIFE)
 │   ├── automations.yaml               # 3 автоматизации HA для интерактивного Telegram
 │   └── dashboard.yaml                 # YAML-конфиг отдельного дашборда HA
 ├── src/alice_shopping/
 │   ├── config.py                      # Pydantic Settings (.env)
 │   ├── categories.py                  # 12 отделов супермаркета + словарь эвристик
-│   ├── db.py                          # SQLite (WAL), автомиграции, матчинг опечаток, аналитика
+│   ├── schemas.py                     # Pydantic-схемы всех HTTP-запросов
+│   ├── db/                            # Модульный слой SQLite (WAL)
+│   │   ├── __init__.py                # Фасад ShoppingDB (композиция репозиториев)
+│   │   ├── base.py                    # Подключение, блокировка, схема и автомиграции
+│   │   ├── matching.py                # Нормализация, русский стеммер, Дамерау-Левенштейн
+│   │   ├── lists_repo.py              # Походы/списки, авто-ротация и архивация
+│   │   ├── catalog_repo.py            # Карточки продуктов, синонимы, слияние, кеш КБЖУ
+│   │   ├── items_repo.py              # Позиции списка, отметка «Куплено», 30-мин undo
+│   │   ├── history_repo.py            # История покупок, чеки походов и агрегация
+│   │   └── recipes_repo.py            # Книга избранных рецептов
+│   ├── routes/                        # Модульные FastAPI APIRouter
+│   │   ├── __init__.py
+│   │   ├── shopping.py                # /health, /alice/webhook, /api/state, lists, items, telegram
+│   │   ├── catalog_history.py         # /api/catalog/*, /api/history/* и CSV-экспорт
+│   │   └── culinary.py                # /api/recipes/*, /api/menu/holiday, /api/nutrition, /api/receipts/*
 │   ├── parser.py                      # Гибридный парсер: локальный русский + Gemini (1.8 с)
-│   ├── ai_features.py                 # Gemini: рецепты, новогоднее меню, КБЖУ, Vision-чек
+│   ├── ai_features.py                 # Gemini: рецепты, НГ меню, КБЖУ, Vision-чек + метрики вызовов
 │   ├── alice.py                       # Обработчик протокола Яндекс Диалогов
 │   ├── formatter.py                   # Форматирование текста и inline-клавиатуры Telegram / TTS
 │   ├── mqtt_sync.py                   # MQTT Discovery, дебаунс, колбэки и запрос цены в Telegram
-│   ├── api.py                         # FastAPI маршруты
+│   ├── api.py                         # Фабрика create_app(), wiring зависимостей и lifespan
 │   └── main.py                        # Точка входа (uvicorn)
 └── tests/
     ├── test_parser.py
     ├── test_alice_webhook.py
-    └── test_api_and_db.py
+    ├── test_api_and_db.py
+    └── test_refactoring_and_metrics.py
 ```
 
 ---
@@ -98,7 +124,7 @@ AliceShopList/
 
 | Метод и путь | Описание |
 | :--- | :--- |
-| `GET /health` | Статус сервиса, версия списка и число некупленных позиций |
+| `GET /health` | Статус сервиса, версия списка, число некупленных позиций и статистика вызовов ИИ (`ai`) |
 | `POST /alice/webhook` | Обработчик запросов Яндекс Диалогов |
 | `GET /api/state?list_id=` | Полное состояние дашборда (активные списки, товары, частые, каталог, отделы) |
 | `GET/POST /api/lists` | Список походов / создание нового списка (с опцией закрытия и переноса остатков) |

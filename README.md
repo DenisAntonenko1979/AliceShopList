@@ -116,5 +116,6 @@ input_text:
 python -m venv .venv
 # Windows: .venv\Scripts\activate  |  Linux/macOS: source .venv/bin/activate
 pip install -e ".[dev]"
+python scripts/build_card.py   # сборка frontend/ → ha/www/alice-shopping-card.js
 pytest -v
 ```
