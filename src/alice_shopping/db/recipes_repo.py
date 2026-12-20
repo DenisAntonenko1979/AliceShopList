@@ -73,8 +73,14 @@ class RecipesRepoMixin:
             assert row is not None
             return self._row_to_recipe(row)
 
-    def delete_recipe(self, recipe_id: int) -> bool:
+    def delete_recipe(self, recipe_id: int, *, household_id: str | None = None) -> bool:
         with self._lock:
-            cur = self._conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
+            if household_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM recipes WHERE id = ? AND household_id = ?",
+                    (recipe_id, household_id),
+                )
+            else:
+                cur = self._conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
             self._conn.commit()
             return cur.rowcount > 0

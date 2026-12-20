@@ -41,9 +41,17 @@ class ItemsRepoMixin:
         include_checked: bool = True,
         *,
         list_id: int | None = None,
+        household_id: str = "home",
     ) -> list[dict[str, Any]]:
         with self._lock:
-            target_id = list_id if list_id is not None else self.get_active_list()["id"]
+            if list_id is not None:
+                lst = self.get_list(list_id)
+                target_id = list_id
+                hh = lst["household_id"] if lst else household_id
+            else:
+                active = self.get_active_list(household_id=household_id)
+                target_id = active["id"]
+                hh = household_id
             if include_checked:
                 rows = self._conn.execute(
                     "SELECT * FROM shopping_items WHERE list_id = ? ORDER BY checked ASC, id DESC",
@@ -57,7 +65,8 @@ class ItemsRepoMixin:
             cat_prices = {
                 str(r["normalized_name"]): self._clean_price(r["last_price"])
                 for r in self._conn.execute(
-                    "SELECT normalized_name, last_price FROM item_catalog WHERE last_price IS NOT NULL"
+                    "SELECT normalized_name, last_price FROM item_catalog WHERE household_id = ? AND last_price IS NOT NULL",
+                    (hh,),
                 ).fetchall()
             }
             items = [
@@ -73,14 +82,23 @@ class ItemsRepoMixin:
             )
             return items
 
-    def get_item(self, item_id: int) -> dict[str, Any] | None:
+    def get_item(self, item_id: int, *, household_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM shopping_items WHERE id = ?", (item_id,)).fetchone()
             if not row:
                 return None
+            hh = "home"
+            if row["list_id"] is not None:
+                lrow = self._conn.execute(
+                    "SELECT household_id FROM shopping_lists WHERE id = ?", (row["list_id"],)
+                ).fetchone()
+                if lrow:
+                    hh = str(lrow["household_id"] or "home")
+            if household_id is not None and hh != household_id:
+                return None
             cat_row = self._conn.execute(
-                "SELECT last_price FROM item_catalog WHERE normalized_name = ?",
-                (row["normalized_name"],),
+                "SELECT last_price FROM item_catalog WHERE household_id = ? AND normalized_name = ?",
+                (hh, row["normalized_name"]),
             ).fetchone()
             lp = self._clean_price(cat_row["last_price"]) if cat_row else None
             return self._row_to_item(row, last_price=lp)
@@ -99,6 +117,7 @@ class ItemsRepoMixin:
         explicit_unit: bool = False,
         explicit_category: bool = False,
         list_id: int | None = None,
+        household_id: str = "home",
     ) -> tuple[dict[str, Any], str]:
         clean_name = display_capitalize(name)
         if not clean_name:
@@ -106,8 +125,10 @@ class ItemsRepoMixin:
         norm = normalize_name(clean_name)
 
         with self._lock:
-            target_list_id, rolled_over = self._resolve_target_list_for_add(list_id)
-            catalog = self.find_catalog_entry(clean_name)
+            target_list_id, rolled_over = self._resolve_target_list_for_add(list_id, household_id=household_id)
+            target_lst = self.get_list(target_list_id)
+            hh = target_lst["household_id"] if target_lst else household_id
+            catalog = self.find_catalog_entry(clean_name, household_id=hh)
 
             if catalog:
                 final_name = catalog["display_name"]
@@ -173,6 +194,7 @@ class ItemsRepoMixin:
                         category=matched_row["category"],
                         note=new_note,
                         increment_use=True,
+                        household_id=hh,
                     )
                     self._bump_version()
                     self._conn.commit()
@@ -196,6 +218,7 @@ class ItemsRepoMixin:
                         category=final_cat,
                         note=final_note,
                         increment_use=True,
+                        household_id=hh,
                     )
                     self._bump_version()
                     self._conn.commit()
@@ -219,6 +242,7 @@ class ItemsRepoMixin:
                 category=final_cat,
                 note=final_note,
                 increment_use=True,
+                household_id=hh,
             )
             self._bump_version()
             self._conn.commit()
@@ -242,16 +266,20 @@ class ItemsRepoMixin:
         store: str = "",
         is_packaged: bool | None = None,
         preferred_sku: str | None = None,
+        household_id: str | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
-            existing = self.get_item(item_id)
+            existing = self.get_item(item_id, household_id=household_id)
             if not existing:
                 return None
 
+            hh = "home"
             if existing["list_id"] is not None:
                 lst = self.get_list(existing["list_id"])
-                if lst and lst["status"] != "active":
-                    raise ValueError("Cannot modify items in a completed shopping list")
+                if lst:
+                    hh = lst["household_id"]
+                    if lst["status"] != "active":
+                        raise ValueError("Cannot modify items in a completed shopping list")
 
             new_name = display_capitalize(name) if name is not None and name.strip() else existing["name"]
             new_norm = normalize_name(new_name)
@@ -286,10 +314,11 @@ class ItemsRepoMixin:
                     self._conn.execute(
                         """
                         INSERT INTO purchase_history
-                            (list_id, item_id, name, normalized_name, quantity, unit, category, note, price, added_by, source, store, bought_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            (household_id, list_id, item_id, name, normalized_name, quantity, unit, category, note, price, added_by, source, store, bought_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
+                            hh,
                             existing["list_id"],
                             item_id,
                             new_name,
@@ -307,18 +336,18 @@ class ItemsRepoMixin:
                     )
                     if new_price is not None:
                         self._conn.execute(
-                            "UPDATE item_catalog SET last_price = ? WHERE normalized_name = ?",
-                            (new_price, new_norm),
+                            "UPDATE item_catalog SET last_price = ? WHERE household_id = ? AND normalized_name = ?",
+                            (new_price, hh, new_norm),
                         )
                     if preferred_sku and preferred_sku.strip():
                         self._conn.execute(
-                            "UPDATE item_catalog SET is_packaged = 1, price_mode = 'sku', preferred_sku = ? WHERE normalized_name = ?",
-                            (preferred_sku.strip(), new_norm),
+                            "UPDATE item_catalog SET is_packaged = 1, price_mode = 'sku', preferred_sku = ? WHERE household_id = ? AND normalized_name = ?",
+                            (preferred_sku.strip(), hh, new_norm),
                         )
                     elif is_packaged is True:
                         self._conn.execute(
-                            "UPDATE item_catalog SET is_packaged = 1, price_mode = CASE WHEN price_mode = '' THEN 'generic' ELSE price_mode END WHERE normalized_name = ?",
-                            (new_norm,),
+                            "UPDATE item_catalog SET is_packaged = 1, price_mode = CASE WHEN price_mode = '' THEN 'generic' ELSE price_mode END WHERE household_id = ? AND normalized_name = ?",
+                            (hh, new_norm),
                         )
                 else:
                     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec="seconds")
@@ -338,15 +367,16 @@ class ItemsRepoMixin:
                     category=new_cat,
                     note=new_note,
                     increment_use=False,
+                    household_id=hh,
                 )
 
             self._bump_version()
             self._conn.commit()
             return self.get_item(item_id)
 
-    def delete_item(self, item_id: int) -> bool:
+    def delete_item(self, item_id: int, *, household_id: str | None = None) -> bool:
         with self._lock:
-            existing = self.get_item(item_id)
+            existing = self.get_item(item_id, household_id=household_id)
             if not existing:
                 return False
             if existing["list_id"] is not None:
@@ -366,22 +396,23 @@ class ItemsRepoMixin:
         only_unchecked: bool = False,
         *,
         list_id: int | None = None,
+        household_id: str = "home",
     ) -> list[dict[str, Any]]:
-        items = self.list_items(include_checked=not only_unchecked, list_id=list_id)
+        items = self.list_items(include_checked=not only_unchecked, list_id=list_id, household_id=household_id)
         return [it for it in items if fuzzy_name_match(query, it["name"])]
 
-    def clear_checked(self, *, list_id: int | None = None) -> int:
+    def clear_checked(self, *, list_id: int | None = None, household_id: str = "home") -> int:
         with self._lock:
-            target_id = list_id if list_id is not None else self.get_active_list()["id"]
+            target_id = list_id if list_id is not None else self.get_active_list(household_id=household_id)["id"]
             cur = self._conn.execute("DELETE FROM shopping_items WHERE list_id = ? AND checked = 1", (target_id,))
             if cur.rowcount > 0:
                 self._bump_version()
                 self._conn.commit()
             return int(cur.rowcount)
 
-    def clear_all(self, *, list_id: int | None = None) -> int:
+    def clear_all(self, *, list_id: int | None = None, household_id: str = "home") -> int:
         with self._lock:
-            target_id = list_id if list_id is not None else self.get_active_list()["id"]
+            target_id = list_id if list_id is not None else self.get_active_list(household_id=household_id)["id"]
             cur = self._conn.execute("DELETE FROM shopping_items WHERE list_id = ?", (target_id,))
             if cur.rowcount > 0:
                 self._bump_version()
@@ -401,12 +432,15 @@ class ItemsRepoMixin:
         added_by: str = "Чек",
         is_packaged: bool = False,
         preferred_sku: str | None = None,
+        household_id: str = "home",
     ) -> dict[str, Any]:
         clean_name = display_capitalize(name)
         norm = normalize_name(clean_name)
         cat = normalize_category(category) if category and category != "other" else guess_category(clean_name)
         now = utc_now_iso()
         with self._lock:
+            lst = self.get_list(list_id)
+            hh = lst["household_id"] if lst else household_id
             cur = self._conn.execute(
                 """
                 INSERT INTO shopping_items
@@ -419,10 +453,10 @@ class ItemsRepoMixin:
             self._conn.execute(
                 """
                 INSERT INTO purchase_history
-                    (list_id, item_id, name, normalized_name, quantity, unit, category, note, price, added_by, source, store, bought_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'receipt', ?, ?)
+                    (household_id, list_id, item_id, name, normalized_name, quantity, unit, category, note, price, added_by, source, store, bought_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'receipt', ?, ?)
                 """,
-                (list_id, item_id, clean_name, norm, float(quantity or 1), unit or "шт", cat, store, price, added_by, store, now),
+                (hh, list_id, item_id, clean_name, norm, float(quantity or 1), unit or "шт", cat, store, price, added_by, store, now),
             )
             self._upsert_catalog(
                 name=clean_name,
@@ -431,21 +465,22 @@ class ItemsRepoMixin:
                 category=cat,
                 note="",
                 increment_use=True,
+                household_id=hh,
             )
             if price is not None:
                 self._conn.execute(
-                    "UPDATE item_catalog SET last_price = ? WHERE normalized_name = ?",
-                    (float(price), norm),
+                    "UPDATE item_catalog SET last_price = ? WHERE household_id = ? AND normalized_name = ?",
+                    (float(price), hh, norm),
                 )
             if preferred_sku and preferred_sku.strip():
                 self._conn.execute(
-                    "UPDATE item_catalog SET is_packaged = 1, price_mode = 'sku', preferred_sku = ? WHERE normalized_name = ?",
-                    (preferred_sku.strip(), norm),
+                    "UPDATE item_catalog SET is_packaged = 1, price_mode = 'sku', preferred_sku = ? WHERE household_id = ? AND normalized_name = ?",
+                    (preferred_sku.strip(), hh, norm),
                 )
             elif is_packaged:
                 self._conn.execute(
-                    "UPDATE item_catalog SET is_packaged = 1, price_mode = CASE WHEN price_mode = '' THEN 'generic' ELSE price_mode END WHERE normalized_name = ?",
-                    (norm,),
+                    "UPDATE item_catalog SET is_packaged = 1, price_mode = CASE WHEN price_mode = '' THEN 'generic' ELSE price_mode END WHERE household_id = ? AND normalized_name = ?",
+                    (hh, norm),
                 )
             self._bump_version()
             self._conn.commit()

@@ -40,18 +40,24 @@ class HistoryRepoMixin:
             "bought_at": str(row["bought_at"]),
         }
 
-    def list_history(self, *, days: int | None = 30, limit: int = 300) -> list[dict[str, Any]]:
+    def list_history(
+        self,
+        *,
+        days: int | None = 30,
+        limit: int = 300,
+        household_id: str = "home",
+    ) -> list[dict[str, Any]]:
         with self._lock:
             if days is not None and days > 0:
                 since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
                 rows = self._conn.execute(
-                    "SELECT * FROM purchase_history WHERE bought_at >= ? ORDER BY bought_at DESC, id DESC LIMIT ?",
-                    (since, limit),
+                    "SELECT * FROM purchase_history WHERE household_id = ? AND bought_at >= ? ORDER BY bought_at DESC, id DESC LIMIT ?",
+                    (household_id, since, limit),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
-                    "SELECT * FROM purchase_history ORDER BY bought_at DESC, id DESC LIMIT ?",
-                    (limit,),
+                    "SELECT * FROM purchase_history WHERE household_id = ? ORDER BY bought_at DESC, id DESC LIMIT ?",
+                    (household_id, limit),
                 ).fetchall()
             return [self._row_to_history(r) for r in rows]
 
@@ -65,10 +71,14 @@ class HistoryRepoMixin:
         unit: str | None = None,
         note: str | None = None,
         store: str | None = None,
+        household_id: str | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM purchase_history WHERE id = ?", (entry_id,)).fetchone()
             if not row:
+                return None
+            hh = str(row["household_id"] or "home")
+            if household_id is not None and hh != household_id:
                 return None
 
             new_price = None if clear_price else (float(price) if price is not None else row["price"])
@@ -85,39 +95,51 @@ class HistoryRepoMixin:
                 self._conn.execute("UPDATE shopping_items SET price = ? WHERE id = ?", (new_price, row["item_id"]))
             if new_price is not None:
                 self._conn.execute(
-                    "UPDATE item_catalog SET last_price = ? WHERE normalized_name = ?",
-                    (new_price, row["normalized_name"]),
+                    "UPDATE item_catalog SET last_price = ? WHERE household_id = ? AND normalized_name = ?",
+                    (new_price, hh, row["normalized_name"]),
                 )
             self._conn.commit()
             updated = self._conn.execute("SELECT * FROM purchase_history WHERE id = ?", (entry_id,)).fetchone()
             return self._row_to_history(updated) if updated else None
 
-    def delete_history_entry(self, entry_id: int) -> bool:
+    def delete_history_entry(self, entry_id: int, *, household_id: str | None = None) -> bool:
         with self._lock:
-            cur = self._conn.execute("DELETE FROM purchase_history WHERE id = ?", (entry_id,))
+            if household_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM purchase_history WHERE id = ? AND household_id = ?",
+                    (entry_id, household_id),
+                )
+            else:
+                cur = self._conn.execute("DELETE FROM purchase_history WHERE id = ?", (entry_id,))
             self._conn.commit()
             return cur.rowcount > 0
 
-    def list_completed_trips(self, *, days: int | None = 30, limit: int = 40) -> list[dict[str, Any]]:
+    def list_completed_trips(
+        self,
+        *,
+        days: int | None = 30,
+        limit: int = 40,
+        household_id: str = "home",
+    ) -> list[dict[str, Any]]:
         with self._lock:
             if days is not None and days > 0:
                 since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
                 rows = self._conn.execute(
                     """
                     SELECT * FROM shopping_lists
-                    WHERE household_id = 'home' AND status = 'completed' AND COALESCE(completed_at, created_at) >= ?
+                    WHERE household_id = ? AND status = 'completed' AND COALESCE(completed_at, created_at) >= ?
                     ORDER BY id DESC LIMIT ?
                     """,
-                    (since, limit),
+                    (household_id, since, limit),
                 ).fetchall()
             else:
                 rows = self._conn.execute(
                     """
                     SELECT * FROM shopping_lists
-                    WHERE household_id = 'home' AND status = 'completed'
+                    WHERE household_id = ? AND status = 'completed'
                     ORDER BY id DESC LIMIT ?
                     """,
-                    (limit,),
+                    (household_id, limit),
                 ).fetchall()
 
             trips: list[dict[str, Any]] = []
@@ -131,8 +153,8 @@ class HistoryRepoMixin:
                 trips.append(lst)
             return trips
 
-    def get_history_stats(self, *, days: int | None = 30) -> dict[str, Any]:
-        entries = self.list_history(days=days, limit=5000)
+    def get_history_stats(self, *, days: int | None = 30, household_id: str = "home") -> dict[str, Any]:
+        entries = self.list_history(days=days, limit=5000, household_id=household_id)
 
         total_purchases = len(entries)
         unique_products = len({e["normalized_name"] for e in entries})
@@ -196,7 +218,7 @@ class HistoryRepoMixin:
             "total_spent": total_spent,
             "by_category": by_category,
             "top_items": top_items,
-            "trips": self.list_completed_trips(days=days, limit=30),
+            "trips": self.list_completed_trips(days=days, limit=30, household_id=household_id),
             "entries": entries[:200],
         }
 
@@ -240,18 +262,20 @@ class HistoryRepoMixin:
         *,
         days: int | None = 90,
         currency: str = "₸",
+        household_id: str = "home",
     ) -> dict[str, Any]:
         """Сравнение честной цены за единицу (₸/кг, ₸/л, ₸/шт) ТОЛЬКО для товаров в заводской упаковке."""
         with self._lock:
             cat_rows = self._conn.execute(
-                "SELECT * FROM item_catalog ORDER BY use_count DESC, display_name ASC"
+                "SELECT * FROM item_catalog WHERE household_id = ? ORDER BY use_count DESC, display_name ASC",
+                (household_id,),
             ).fetchall()
             catalog_by_norm: dict[str, dict[str, Any]] = {}
             for r in cat_rows:
                 entry = self._row_to_catalog(r)
                 catalog_by_norm[entry["normalized_name"]] = entry
 
-        entries = self.list_history(days=days, limit=5000)
+        entries = self.list_history(days=days, limit=5000, household_id=household_id)
 
         # Группируем покупки с ценой по normalized_name
         hist_by_norm: dict[str, list[dict[str, Any]]] = {}
@@ -457,14 +481,15 @@ class HistoryRepoMixin:
         *,
         list_id: int | None = None,
         currency: str = "₸",
+        household_id: str = "home",
     ) -> dict[str, Any]:
         """Анализирует ТОЛЬКО некупленные позиции текущего активного списка (конвейер до похода)."""
-        active_list = self.get_list(list_id) if list_id is not None else self.get_active_list()
-        if not active_list:
-            active_list = self.get_active_list()
+        active_list = self.get_list(list_id) if list_id is not None else None
+        if not active_list or active_list["household_id"] != household_id:
+            active_list = self.get_active_list(household_id=household_id)
 
-        unchecked_items = self.list_items(include_checked=False, list_id=active_list["id"])
-        history_entries = self.list_history(days=180, limit=5000)
+        unchecked_items = self.list_items(include_checked=False, list_id=active_list["id"], household_id=household_id)
+        history_entries = self.list_history(days=180, limit=5000, household_id=household_id)
 
         hist_by_norm: dict[str, list[dict[str, Any]]] = {}
         for e in history_entries:
@@ -497,7 +522,7 @@ class HistoryRepoMixin:
 
         for it in unchecked_items:
             norm = it["normalized_name"]
-            card = self.find_catalog_entry(it["name"])
+            card = self.find_catalog_entry(it["name"], household_id=household_id)
             price_mode = (card["price_mode"] if card else "") or ""
             preferred_sku = (card["preferred_sku"] if card else "") or ""
             catalog_id = card["id"] if card else None

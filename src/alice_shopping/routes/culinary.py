@@ -15,6 +15,7 @@ from ..schemas import (
     ReceiptScanBody,
     SaveRecipeBody,
 )
+from .deps import notify_household_change, require_owned_list, resolve_household_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -22,6 +23,7 @@ router = APIRouter()
 
 @router.post("/api/recipes/generate")
 async def generate_recipe(request: Request, body: GenerateRecipeBody) -> dict[str, Any]:
+    resolve_household_id(request)
     ai_service = request.app.state.ai
     cfg = request.app.state.settings
     try:
@@ -36,20 +38,23 @@ async def generate_recipe(request: Request, body: GenerateRecipeBody) -> dict[st
 def list_recipes(request: Request) -> dict[str, Any]:
     db = request.app.state.db
     cfg = request.app.state.settings
-    return {"recipes": db.list_recipes(), "currency": cfg.currency}
+    hh_id = resolve_household_id(request)
+    return {"recipes": db.list_recipes(household_id=hh_id), "currency": cfg.currency}
 
 
 @router.post("/api/recipes")
 def save_recipe(request: Request, body: SaveRecipeBody) -> dict[str, Any]:
     db = request.app.state.db
-    saved = db.save_recipe(body.model_dump())
+    hh_id = resolve_household_id(request)
+    saved = db.save_recipe(body.model_dump(), household_id=hh_id)
     return {"recipe": saved}
 
 
 @router.delete("/api/recipes/{recipe_id}")
 def delete_recipe(request: Request, recipe_id: int) -> dict[str, Any]:
     db = request.app.state.db
-    if not db.delete_recipe(recipe_id):
+    hh_id = resolve_household_id(request)
+    if not db.delete_recipe(recipe_id, household_id=hh_id):
         raise HTTPException(status_code=404, detail="Recipe not found")
     return {"deleted": True}
 
@@ -61,7 +66,8 @@ def add_recipe_ingredients(
     x_ha_user: str | None = Header(default=None),
 ) -> dict[str, Any]:
     db = request.app.state.db
-    mqtt_sync = request.app.state.mqtt
+    hh_id = resolve_household_id(request)
+    require_owned_list(db, body.list_id, hh_id)
     actor = (body.added_by or (unquote(x_ha_user) if x_ha_user else "") or "Меню").strip() or "Меню"
     target_list_id = body.list_id
     force_new_tg = False
@@ -71,6 +77,7 @@ def add_recipe_ingredients(
             title=body.create_list_title.strip(),
             close_previous=body.close_previous,
             carry_over_unchecked=False,
+            household_id=hh_id,
         )
         target_list_id = new_lst["id"]
         force_new_tg = True
@@ -89,13 +96,14 @@ def add_recipe_ingredients(
             explicit_unit=True,
             explicit_category=bool(ing.category),
             list_id=target_list_id,
+            household_id=hh_id,
         )
         if action == "created_new_list":
             force_new_tg = True
             target_list_id = item["list_id"]
         added_items.append(item)
 
-    mqtt_sync.notify_change(immediate_telegram=force_new_tg, force_new_telegram=force_new_tg)
+    notify_household_change(request, hh_id, immediate_telegram=force_new_tg, force_new_telegram=force_new_tg)
     return {
         "added": len(added_items),
         "list_id": target_list_id,
@@ -106,6 +114,7 @@ def add_recipe_ingredients(
 
 @router.post("/api/menu/holiday")
 async def generate_holiday_menu(request: Request, body: HolidayMenuBody) -> dict[str, Any]:
+    resolve_household_id(request)
     ai_service = request.app.state.ai
     cfg = request.app.state.settings
     try:
@@ -123,9 +132,10 @@ async def generate_holiday_menu(request: Request, body: HolidayMenuBody) -> dict
 
 @router.post("/api/nutrition")
 async def lookup_nutrition(request: Request, body: NutritionQueryBody) -> dict[str, Any]:
+    hh_id = resolve_household_id(request)
     ai_service = request.app.state.ai
     try:
-        info = await ai_service.lookup_nutrition(body.product)
+        info = await ai_service.lookup_nutrition(body.product, household_id=hh_id)
         return {"nutrition": info}
     except Exception as exc:
         logger.exception("lookup_nutrition failed")
@@ -134,6 +144,9 @@ async def lookup_nutrition(request: Request, body: NutritionQueryBody) -> dict[s
 
 @router.post("/api/receipts/scan")
 async def scan_receipt(request: Request, body: ReceiptScanBody) -> dict[str, Any]:
+    db = request.app.state.db
+    hh_id = resolve_household_id(request)
+    require_owned_list(db, body.list_id, hh_id)
     ai_service = request.app.state.ai
     cfg = request.app.state.settings
     b64 = body.image_base64.strip()
@@ -144,6 +157,7 @@ async def scan_receipt(request: Request, body: ReceiptScanBody) -> dict[str, Any
             image_base64=b64,
             mime_type=body.mime_type,
             list_id=body.list_id,
+            household_id=hh_id,
         )
         result["currency"] = cfg.currency
         return result
@@ -159,11 +173,11 @@ def apply_receipt(
     x_ha_user: str | None = Header(default=None),
 ) -> dict[str, Any]:
     db = request.app.state.db
-    mqtt_sync = request.app.state.mqtt
+    hh_id = resolve_household_id(request)
     actor = (body.added_by or (unquote(x_ha_user) if x_ha_user else "") or "Чек").strip() or "Чек"
-    active_list = db.get_list(body.list_id) if body.list_id else db.get_active_list()
+    active_list = require_owned_list(db, body.list_id, hh_id) if body.list_id else db.get_active_list(household_id=hh_id)
     if not active_list:
-        active_list = db.get_active_list()
+        active_list = db.get_active_list(household_id=hh_id)
     target_list_id = active_list["id"]
 
     matched_count = 0
@@ -172,7 +186,7 @@ def apply_receipt(
         if not line.include:
             continue
         if line.matched_item_id:
-            existing = db.get_item(line.matched_item_id)
+            existing = db.get_item(line.matched_item_id, household_id=hh_id)
             if existing and not existing["checked"]:
                 db.update_item(
                     line.matched_item_id,
@@ -203,7 +217,7 @@ def apply_receipt(
         added_count += 1
 
     if matched_count > 0 or added_count > 0:
-        mqtt_sync.notify_change(immediate_telegram=True)
+        notify_household_change(request, hh_id, immediate_telegram=True)
 
     return {
         "matched": matched_count,

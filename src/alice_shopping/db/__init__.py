@@ -3,6 +3,7 @@ from __future__ import annotations
 from .base import BaseDB
 from .catalog_repo import CatalogRepoMixin
 from .history_repo import HistoryRepoMixin
+from .households_repo import HouseholdsRepoMixin
 from .items_repo import ItemsRepoMixin
 from .lists_repo import ListsRepoMixin
 from .matching import (
@@ -19,6 +20,7 @@ from .recipes_repo import RecipesRepoMixin
 
 
 class ShoppingDB(
+    HouseholdsRepoMixin,
     ListsRepoMixin,
     CatalogRepoMixin,
     ItemsRepoMixin,

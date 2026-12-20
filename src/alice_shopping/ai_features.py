@@ -391,10 +391,16 @@ class CulinaryAIService:
             "consolidated_ingredients": _normalize_ingredients(res.consolidated_ingredients),
         }
 
-    async def lookup_nutrition(self, product_name: str, timeout: float | None = None) -> dict[str, Any]:
+    async def lookup_nutrition(
+        self,
+        product_name: str,
+        timeout: float | None = None,
+        *,
+        household_id: str = "home",
+    ) -> dict[str, Any]:
         clean = product_name.strip()
         # 1. Проверяем кеш в item_catalog
-        cat = self.db.find_catalog_entry(clean)
+        cat = self.db.find_catalog_entry(clean, household_id=household_id)
         if cat and cat.get("kcal_100g") is not None:
             with self._stats_lock:
                 self._stats["cache_hits"] += 1
@@ -426,6 +432,7 @@ class CulinaryAIService:
             protein_100g=round(res.protein_100g, 1),
             fat_100g=round(res.fat_100g, 1),
             carbs_100g=round(res.carbs_100g, 1),
+            household_id=household_id,
         )
         return {
             "product": res.product,
@@ -443,6 +450,7 @@ class CulinaryAIService:
         image_base64: str,
         mime_type: str,
         list_id: int | None = None,
+        household_id: str = "home",
     ) -> dict[str, Any]:
         sys_prompt = (
             "Ты — точный OCR-парсер чеков супермаркетов и скриншотов корзин онлайн-доставки Казахстана "
@@ -469,16 +477,16 @@ class CulinaryAIService:
         )
 
         # Сопоставляем строки чека с некупленными товарами текущего активного списка
-        active_list = self.db.get_list(list_id) if list_id else self.db.get_active_list()
-        if not active_list:
-            active_list = self.db.get_active_list()
-        unchecked = self.db.list_items(include_checked=False, list_id=active_list["id"])
+        active_list = self.db.get_list(list_id) if list_id else self.db.get_active_list(household_id=household_id)
+        if not active_list or active_list["household_id"] != household_id:
+            active_list = self.db.get_active_list(household_id=household_id)
+        unchecked = self.db.list_items(include_checked=False, list_id=active_list["id"], household_id=household_id)
         used_ids: set[int] = set()
 
         matched_lines: list[dict[str, Any]] = []
         for line in res.items:
             # Сначала пробуем привязать к существующей канонической карточке продукта
-            cat_card = self.db.find_catalog_entry(line.clean_name)
+            cat_card = self.db.find_catalog_entry(line.clean_name, household_id=household_id)
             canonical_name = cat_card["display_name"] if cat_card else line.clean_name
             cat = cat_card["category"] if (cat_card and cat_card["category"] != "other") else normalize_category(line.category)
             if cat == "other":
@@ -540,9 +548,14 @@ class CulinaryAIService:
         price_mode: str = "",
         force_refresh: bool = False,
         city: str = "Алматы",
+        household_id: str = "home",
     ) -> dict[str, Any]:
         clean = product_name.strip()
-        card = self.db.get_catalog_entry(catalog_id) if catalog_id else self.db.find_catalog_entry(clean)
+        card = (
+            self.db.get_catalog_entry(catalog_id, household_id=household_id)
+            if catalog_id
+            else self.db.find_catalog_entry(clean, household_id=household_id)
+        )
         display_name = card["display_name"] if card else clean
         mode = price_mode or (card["price_mode"] if card else "") or "generic"
         preferred_sku = (card["preferred_sku"] if card else "") or ""

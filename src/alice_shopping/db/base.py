@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import sqlite3
 import threading
 from pathlib import Path
@@ -59,7 +60,8 @@ class BaseDB:
 
                 CREATE TABLE IF NOT EXISTS item_catalog (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    normalized_name TEXT NOT NULL UNIQUE,
+                    household_id TEXT NOT NULL DEFAULT 'home',
+                    normalized_name TEXT NOT NULL,
                     display_name TEXT NOT NULL,
                     default_qty REAL NOT NULL DEFAULT 1,
                     default_unit TEXT NOT NULL DEFAULT 'шт',
@@ -75,7 +77,8 @@ class BaseDB:
                     price_mode TEXT NOT NULL DEFAULT '',
                     preferred_sku TEXT NOT NULL DEFAULT '',
                     use_count INTEGER NOT NULL DEFAULT 1,
-                    last_used_at TEXT NOT NULL
+                    last_used_at TEXT NOT NULL,
+                    UNIQUE(household_id, normalized_name)
                 );
 
                 CREATE TABLE IF NOT EXISTS meta (
@@ -85,6 +88,7 @@ class BaseDB:
 
                 CREATE TABLE IF NOT EXISTS purchase_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    household_id TEXT NOT NULL DEFAULT 'home',
                     list_id INTEGER,
                     item_id INTEGER,
                     name TEXT NOT NULL,
@@ -125,6 +129,46 @@ class BaseDB:
                     fetched_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS households (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    webapp_token TEXT NOT NULL UNIQUE,
+                    active INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS telegram_bindings (
+                    chat_id INTEGER PRIMARY KEY,
+                    household_id TEXT NOT NULL,
+                    user_name TEXT NOT NULL DEFAULT '',
+                    live_message_id INTEGER,
+                    prompt_message_id INTEGER,
+                    pending_item_id INTEGER,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tg_bindings_hh ON telegram_bindings(household_id);
+
+                CREATE TABLE IF NOT EXISTS alice_bindings (
+                    yandex_user_id TEXT PRIMARY KEY,
+                    household_id TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_alice_bindings_hh ON alice_bindings(household_id);
+
+                CREATE TABLE IF NOT EXISTS invites (
+                    code TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    household_id TEXT NOT NULL DEFAULT '',
+                    household_name TEXT NOT NULL DEFAULT '',
+                    created_by TEXT NOT NULL DEFAULT '',
+                    expires_at TEXT,
+                    used_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_history_bought_at ON purchase_history(bought_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_history_norm ON purchase_history(normalized_name);
                 CREATE INDEX IF NOT EXISTS idx_history_item_id ON purchase_history(item_id);
@@ -142,6 +186,51 @@ class BaseDB:
             self._conn.execute("ALTER TABLE shopping_items ADD COLUMN list_id INTEGER")
 
         cat_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(item_catalog)").fetchall()}
+        if "household_id" not in cat_cols:
+            # Пересобираем item_catalog с UNIQUE(household_id, normalized_name) без потери данных
+            self._conn.execute("ALTER TABLE item_catalog RENAME TO item_catalog_old")
+            self._conn.execute(
+                """
+                CREATE TABLE item_catalog (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    household_id TEXT NOT NULL DEFAULT 'home',
+                    normalized_name TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    default_qty REAL NOT NULL DEFAULT 1,
+                    default_unit TEXT NOT NULL DEFAULT 'шт',
+                    category TEXT NOT NULL DEFAULT 'other',
+                    default_note TEXT NOT NULL DEFAULT '',
+                    last_price REAL,
+                    kcal_100g INTEGER,
+                    protein_100g REAL,
+                    fat_100g REAL,
+                    carbs_100g REAL,
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    is_packaged INTEGER NOT NULL DEFAULT 0,
+                    price_mode TEXT NOT NULL DEFAULT '',
+                    preferred_sku TEXT NOT NULL DEFAULT '',
+                    use_count INTEGER NOT NULL DEFAULT 1,
+                    last_used_at TEXT NOT NULL,
+                    UNIQUE(household_id, normalized_name)
+                )
+                """
+            )
+            old_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(item_catalog_old)").fetchall()}
+            common = [
+                c for c in (
+                    "id", "normalized_name", "display_name", "default_qty", "default_unit",
+                    "category", "default_note", "last_price", "kcal_100g", "protein_100g",
+                    "fat_100g", "carbs_100g", "aliases_json", "is_packaged", "price_mode",
+                    "preferred_sku", "use_count", "last_used_at",
+                ) if c in old_cols
+            ]
+            cols_sql = ", ".join(common)
+            self._conn.execute(
+                f"INSERT INTO item_catalog ({cols_sql}, household_id) SELECT {cols_sql}, 'home' FROM item_catalog_old"
+            )
+            self._conn.execute("DROP TABLE item_catalog_old")
+            cat_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(item_catalog)").fetchall()}
+
         for col, ddl in (
             ("last_price", "REAL"),
             ("kcal_100g", "INTEGER"),
@@ -162,6 +251,8 @@ class BaseDB:
         )
 
         hist_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(purchase_history)").fetchall()}
+        if "household_id" not in hist_cols:
+            self._conn.execute("ALTER TABLE purchase_history ADD COLUMN household_id TEXT NOT NULL DEFAULT 'home'")
         if "list_id" not in hist_cols:
             self._conn.execute("ALTER TABLE purchase_history ADD COLUMN list_id INTEGER")
         if "store" not in hist_cols:
@@ -169,6 +260,16 @@ class BaseDB:
 
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_items_list_id ON shopping_items(list_id)")
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_history_list_id ON purchase_history(list_id)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_history_hh ON purchase_history(household_id)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_catalog_hh ON item_catalog(household_id)")
+
+        # Гарантируем наличие дефолтной семьи владельца ('home')
+        home_row = self._conn.execute("SELECT id FROM households WHERE id = 'home'").fetchone()
+        if not home_row:
+            self._conn.execute(
+                "INSERT INTO households (id, name, webapp_token, active, created_at) VALUES ('home', 'Мой дом', ?, 1, ?)",
+                (secrets.token_urlsafe(24), utc_now_iso()),
+            )
 
         active = self._conn.execute(
             "SELECT id FROM shopping_lists WHERE household_id = 'home' AND status = 'active' ORDER BY id DESC LIMIT 1"

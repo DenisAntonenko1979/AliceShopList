@@ -220,7 +220,7 @@ class ListsRepoMixin:
     ) -> tuple[int, bool]:
         if list_id is not None:
             lst = self.get_list(list_id)
-            if lst and lst["status"] == "active":
+            if lst and lst["status"] == "active" and lst["household_id"] == household_id:
                 return list_id, False
 
         active = self.get_active_list(household_id)

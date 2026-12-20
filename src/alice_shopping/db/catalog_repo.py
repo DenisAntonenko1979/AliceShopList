@@ -37,19 +37,21 @@ class CatalogRepoMixin:
             "last_used_at": str(row["last_used_at"]),
         }
 
-    def find_catalog_entry(self, name: str) -> dict[str, Any] | None:
+    def find_catalog_entry(self, name: str, *, household_id: str = "home") -> dict[str, Any] | None:
         norm = normalize_name(name)
         if not norm:
             return None
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM item_catalog WHERE normalized_name = ?", (norm,)
+                "SELECT * FROM item_catalog WHERE household_id = ? AND normalized_name = ?",
+                (household_id, norm),
             ).fetchone()
             if row:
                 return self._row_to_catalog(row)
 
             rows = self._conn.execute(
-                "SELECT * FROM item_catalog ORDER BY use_count DESC, id ASC LIMIT 500"
+                "SELECT * FROM item_catalog WHERE household_id = ? ORDER BY use_count DESC, id ASC LIMIT 500",
+                (household_id,),
             ).fetchall()
 
             for r in rows:
@@ -69,11 +71,11 @@ class CatalogRepoMixin:
                     return self._row_to_catalog(r)
             return None
 
-    def list_all_catalog(self, query: str = "", limit: int = 200) -> list[dict[str, Any]]:
+    def list_all_catalog(self, query: str = "", limit: int = 200, *, household_id: str = "home") -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM item_catalog ORDER BY use_count DESC, display_name ASC LIMIT ?",
-                (limit * 2 if query else limit,),
+                "SELECT * FROM item_catalog WHERE household_id = ? ORDER BY use_count DESC, display_name ASC LIMIT ?",
+                (household_id, limit * 2 if query else limit),
             ).fetchall()
             entries = [self._row_to_catalog(r) for r in rows]
             q = normalize_name(query)
@@ -92,9 +94,15 @@ class CatalogRepoMixin:
             scored.sort(key=lambda x: (x[0], -x[1]["use_count"], x[1]["display_name"]))
             return [e for _, e in scored[:limit]]
 
-    def get_catalog_entry(self, entry_id: int) -> dict[str, Any] | None:
+    def get_catalog_entry(self, entry_id: int, *, household_id: str | None = None) -> dict[str, Any] | None:
         with self._lock:
-            row = self._conn.execute("SELECT * FROM item_catalog WHERE id = ?", (entry_id,)).fetchone()
+            if household_id is not None:
+                row = self._conn.execute(
+                    "SELECT * FROM item_catalog WHERE id = ? AND household_id = ?",
+                    (entry_id, household_id),
+                ).fetchone()
+            else:
+                row = self._conn.execute("SELECT * FROM item_catalog WHERE id = ?", (entry_id,)).fetchone()
             return self._row_to_catalog(row) if row else None
 
     def _upsert_catalog(
@@ -106,13 +114,15 @@ class CatalogRepoMixin:
         category: str,
         note: str,
         increment_use: bool = True,
+        household_id: str = "home",
     ) -> None:
         norm = normalize_name(name)
         if not norm:
             return
         now = utc_now_iso()
         existing = self._conn.execute(
-            "SELECT * FROM item_catalog WHERE normalized_name = ?", (norm,)
+            "SELECT * FROM item_catalog WHERE household_id = ? AND normalized_name = ?",
+            (household_id, norm),
         ).fetchone()
         if existing:
             new_count = int(existing["use_count"]) + (1 if increment_use else 0)
@@ -134,10 +144,10 @@ class CatalogRepoMixin:
             self._conn.execute(
                 """
                 INSERT INTO item_catalog
-                    (normalized_name, display_name, default_qty, default_unit, category, default_note, use_count, last_used_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                    (household_id, normalized_name, display_name, default_qty, default_unit, category, default_note, use_count, last_used_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
-                (norm, display_capitalize(name), quantity, unit, category, note, now),
+                (household_id, norm, display_capitalize(name), quantity, unit, category, note, now),
             )
 
     def update_catalog_entry(
@@ -155,22 +165,27 @@ class CatalogRepoMixin:
         preferred_sku: str | None = None,
         last_price: float | None = None,
         clear_price: bool = False,
+        household_id: str | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
-            existing = self.get_catalog_entry(entry_id)
-            if not existing:
+            row_raw = self._conn.execute("SELECT * FROM item_catalog WHERE id = ?", (entry_id,)).fetchone()
+            if not row_raw:
                 return None
+            hh = str(row_raw["household_id"] or "home")
+            if household_id is not None and hh != household_id:
+                return None
+            existing = self._row_to_catalog(row_raw)
 
             old_norm = existing["normalized_name"]
             new_display = display_capitalize(display_name) if (display_name and display_name.strip()) else existing["display_name"]
             new_norm = normalize_name(new_display)
 
             conflict = self._conn.execute(
-                "SELECT id FROM item_catalog WHERE normalized_name = ? AND id != ?",
-                (new_norm, entry_id),
+                "SELECT id FROM item_catalog WHERE household_id = ? AND normalized_name = ? AND id != ?",
+                (hh, new_norm, entry_id),
             ).fetchone()
             if conflict:
-                return self.merge_catalog_entries(entry_id, int(conflict["id"]))
+                return self.merge_catalog_entries(entry_id, int(conflict["id"]), household_id=hh)
 
             new_qty = float(default_qty) if (default_qty is not None and default_qty > 0) else float(existing["default_qty"])
             new_unit = default_unit.strip() if (default_unit and default_unit.strip()) else existing["default_unit"]
@@ -239,35 +254,54 @@ class CatalogRepoMixin:
 
             if old_norm != new_norm or new_display != existing["display_name"]:
                 self._conn.execute(
-                    "UPDATE shopping_items SET name = ?, normalized_name = ?, category = ? WHERE normalized_name = ?",
-                    (new_display, new_norm, new_cat, old_norm),
+                    """
+                    UPDATE shopping_items SET name = ?, normalized_name = ?, category = ?
+                    WHERE normalized_name = ? AND list_id IN (SELECT id FROM shopping_lists WHERE household_id = ?)
+                    """,
+                    (new_display, new_norm, new_cat, old_norm, hh),
                 )
                 self._conn.execute(
-                    "UPDATE purchase_history SET name = ?, normalized_name = ?, category = ? WHERE normalized_name = ?",
-                    (new_display, new_norm, new_cat, old_norm),
+                    "UPDATE purchase_history SET name = ?, normalized_name = ?, category = ? WHERE household_id = ? AND normalized_name = ?",
+                    (new_display, new_norm, new_cat, hh, old_norm),
                 )
             elif new_cat != existing["category"]:
                 self._conn.execute(
-                    "UPDATE shopping_items SET category = ? WHERE normalized_name = ?",
-                    (new_cat, new_norm),
+                    """
+                    UPDATE shopping_items SET category = ?
+                    WHERE normalized_name = ? AND list_id IN (SELECT id FROM shopping_lists WHERE household_id = ?)
+                    """,
+                    (new_cat, new_norm, hh),
                 )
                 self._conn.execute(
-                    "UPDATE purchase_history SET category = ? WHERE normalized_name = ?",
-                    (new_cat, new_norm),
+                    "UPDATE purchase_history SET category = ? WHERE household_id = ? AND normalized_name = ?",
+                    (new_cat, hh, new_norm),
                 )
 
             self._bump_version()
             self._conn.commit()
             return self.get_catalog_entry(entry_id)
 
-    def merge_catalog_entries(self, source_id: int, target_id: int) -> dict[str, Any] | None:
+    def merge_catalog_entries(
+        self,
+        source_id: int,
+        target_id: int,
+        *,
+        household_id: str | None = None,
+    ) -> dict[str, Any] | None:
         if source_id == target_id:
-            return self.get_catalog_entry(target_id)
+            return self.get_catalog_entry(target_id, household_id=household_id)
         with self._lock:
-            src = self.get_catalog_entry(source_id)
-            dst = self.get_catalog_entry(target_id)
-            if not src or not dst:
+            src_row = self._conn.execute("SELECT * FROM item_catalog WHERE id = ?", (source_id,)).fetchone()
+            dst_row = self._conn.execute("SELECT * FROM item_catalog WHERE id = ?", (target_id,)).fetchone()
+            if not src_row or not dst_row:
                 return None
+            hh = str(dst_row["household_id"] or "home")
+            if str(src_row["household_id"] or "home") != hh:
+                return None
+            if household_id is not None and hh != household_id:
+                return None
+            src = self._row_to_catalog(src_row)
+            dst = self._row_to_catalog(dst_row)
 
             dst_norm = dst["normalized_name"]
             src_norm = src["normalized_name"]
@@ -300,7 +334,11 @@ class CatalogRepoMixin:
             )
 
             src_items = self._conn.execute(
-                "SELECT * FROM shopping_items WHERE normalized_name = ?", (src_norm,)
+                """
+                SELECT * FROM shopping_items
+                WHERE normalized_name = ? AND list_id IN (SELECT id FROM shopping_lists WHERE household_id = ?)
+                """,
+                (src_norm, hh),
             ).fetchall()
             for si in src_items:
                 dup = self._conn.execute(
@@ -320,8 +358,8 @@ class CatalogRepoMixin:
                     )
 
             self._conn.execute(
-                "UPDATE purchase_history SET name = ?, normalized_name = ?, category = ? WHERE normalized_name = ?",
-                (dst["display_name"], dst_norm, dst["category"], src_norm),
+                "UPDATE purchase_history SET name = ?, normalized_name = ?, category = ? WHERE household_id = ? AND normalized_name = ?",
+                (dst["display_name"], dst_norm, dst["category"], hh, src_norm),
             )
             self._conn.execute("DELETE FROM item_catalog WHERE id = ?", (source_id,))
             self._bump_version()
@@ -334,15 +372,16 @@ class CatalogRepoMixin:
         exclude_active: bool = True,
         *,
         list_id: int | None = None,
+        household_id: str = "home",
     ) -> list[dict[str, Any]]:
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM item_catalog ORDER BY use_count DESC, last_used_at DESC LIMIT ?",
-                (limit * 2,),
+                "SELECT * FROM item_catalog WHERE household_id = ? ORDER BY use_count DESC, last_used_at DESC LIMIT ?",
+                (household_id, limit * 2),
             ).fetchall()
             active_norms: set[str] = set()
             if exclude_active:
-                target_id = list_id if list_id is not None else self.get_active_list()["id"]
+                target_id = list_id if list_id is not None else self.get_active_list(household_id=household_id)["id"]
                 active_rows = self._conn.execute(
                     "SELECT normalized_name FROM shopping_items WHERE list_id = ? AND checked = 0",
                     (target_id,),
@@ -359,9 +398,15 @@ class CatalogRepoMixin:
                     break
             return result
 
-    def delete_catalog_entry(self, entry_id: int) -> bool:
+    def delete_catalog_entry(self, entry_id: int, *, household_id: str | None = None) -> bool:
         with self._lock:
-            cur = self._conn.execute("DELETE FROM item_catalog WHERE id = ?", (entry_id,))
+            if household_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM item_catalog WHERE id = ? AND household_id = ?",
+                    (entry_id, household_id),
+                )
+            else:
+                cur = self._conn.execute("DELETE FROM item_catalog WHERE id = ?", (entry_id,))
             self._conn.commit()
             return cur.rowcount > 0
 
@@ -373,13 +418,15 @@ class CatalogRepoMixin:
         protein_100g: float,
         fat_100g: float,
         carbs_100g: float,
+        household_id: str = "home",
     ) -> None:
         norm = normalize_name(name)
         if not norm:
             return
         with self._lock:
             existing = self._conn.execute(
-                "SELECT id FROM item_catalog WHERE normalized_name = ?", (norm,)
+                "SELECT id FROM item_catalog WHERE household_id = ? AND normalized_name = ?",
+                (household_id, norm),
             ).fetchone()
             if existing:
                 self._conn.execute(
@@ -394,11 +441,12 @@ class CatalogRepoMixin:
                 self._conn.execute(
                     """
                     INSERT INTO item_catalog
-                        (normalized_name, display_name, default_qty, default_unit, category, default_note,
+                        (household_id, normalized_name, display_name, default_qty, default_unit, category, default_note,
                          kcal_100g, protein_100g, fat_100g, carbs_100g, use_count, last_used_at)
-                    VALUES (?, ?, 1, 'шт', ?, '', ?, ?, ?, ?, 0, ?)
+                    VALUES (?, ?, ?, 1, 'шт', ?, '', ?, ?, ?, ?, 0, ?)
                     """,
                     (
+                        household_id,
                         norm,
                         display_capitalize(name),
                         guess_category(name),

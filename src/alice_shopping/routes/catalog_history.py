@@ -9,6 +9,7 @@ from fastapi.responses import Response
 
 from ..categories import categories_as_dicts
 from ..schemas import MergeCatalogBody, UpdateCatalogBody, UpdateHistoryBody
+from .deps import notify_household_change, resolve_household_id
 
 router = APIRouter()
 
@@ -17,8 +18,9 @@ router = APIRouter()
 def list_catalog(request: Request, q: str = Query(default="", max_length=120)) -> dict[str, Any]:
     db = request.app.state.db
     cfg = request.app.state.settings
+    hh_id = resolve_household_id(request)
     return {
-        "catalog": db.list_all_catalog(query=q, limit=200),
+        "catalog": db.list_all_catalog(query=q, limit=200, household_id=hh_id),
         "currency": cfg.currency,
         "categories": categories_as_dicts(),
     }
@@ -27,7 +29,9 @@ def list_catalog(request: Request, q: str = Query(default="", max_length=120)) -
 @router.patch("/api/catalog/{entry_id}")
 def update_catalog(request: Request, entry_id: int, body: UpdateCatalogBody) -> dict[str, Any]:
     db = request.app.state.db
-    mqtt_sync = request.app.state.mqtt
+    hh_id = resolve_household_id(request)
+    if not db.get_catalog_entry(entry_id, household_id=hh_id):
+        raise HTTPException(status_code=404, detail="Catalog entry not found")
     updated = db.update_catalog_entry(
         entry_id,
         display_name=body.display_name,
@@ -44,25 +48,30 @@ def update_catalog(request: Request, entry_id: int, body: UpdateCatalogBody) -> 
     )
     if not updated:
         raise HTTPException(status_code=404, detail="Catalog entry not found")
-    mqtt_sync.notify_change()
+    notify_household_change(request, hh_id)
     return {"entry": updated, "version": db.get_version()}
 
 
 @router.post("/api/catalog/merge")
 def merge_catalog(request: Request, body: MergeCatalogBody) -> dict[str, Any]:
     db = request.app.state.db
-    mqtt_sync = request.app.state.mqtt
+    hh_id = resolve_household_id(request)
+    if not db.get_catalog_entry(body.source_id, household_id=hh_id) or not db.get_catalog_entry(
+        body.target_id, household_id=hh_id
+    ):
+        raise HTTPException(status_code=404, detail="Catalog entry not found")
     merged = db.merge_catalog_entries(body.source_id, body.target_id)
     if not merged:
         raise HTTPException(status_code=404, detail="Catalog entry not found")
-    mqtt_sync.notify_change()
+    notify_household_change(request, hh_id)
     return {"entry": merged, "version": db.get_version()}
 
 
 @router.delete("/api/catalog/{entry_id}")
 def delete_catalog_entry(request: Request, entry_id: int) -> dict[str, Any]:
     db = request.app.state.db
-    ok = db.delete_catalog_entry(entry_id)
+    hh_id = resolve_household_id(request)
+    ok = db.delete_catalog_entry(entry_id, household_id=hh_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Catalog entry not found")
     return {"deleted": True}
@@ -72,7 +81,8 @@ def delete_catalog_entry(request: Request, entry_id: int) -> dict[str, Any]:
 def get_history(request: Request, days: int = Query(default=30, ge=0, le=3650)) -> dict[str, Any]:
     db = request.app.state.db
     cfg = request.app.state.settings
-    stats = db.get_history_stats(days=None if days == 0 else days)
+    hh_id = resolve_household_id(request)
+    stats = db.get_history_stats(days=None if days == 0 else days, household_id=hh_id)
     stats["currency"] = cfg.currency
     stats["categories"] = categories_as_dicts()
     return stats
@@ -81,6 +91,7 @@ def get_history(request: Request, days: int = Query(default=30, ge=0, le=3650)) 
 @router.patch("/api/history/{entry_id}")
 def update_history(request: Request, entry_id: int, body: UpdateHistoryBody) -> dict[str, Any]:
     db = request.app.state.db
+    hh_id = resolve_household_id(request)
     updated = db.update_history_entry(
         entry_id,
         price=body.price,
@@ -89,6 +100,7 @@ def update_history(request: Request, entry_id: int, body: UpdateHistoryBody) -> 
         unit=body.unit,
         note=body.note,
         store=body.store,
+        household_id=hh_id,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="History entry not found")
@@ -98,7 +110,8 @@ def update_history(request: Request, entry_id: int, body: UpdateHistoryBody) -> 
 @router.delete("/api/history/{entry_id}")
 def delete_history(request: Request, entry_id: int) -> dict[str, Any]:
     db = request.app.state.db
-    ok = db.delete_history_entry(entry_id)
+    hh_id = resolve_household_id(request)
+    ok = db.delete_history_entry(entry_id, household_id=hh_id)
     if not ok:
         raise HTTPException(status_code=404, detail="History entry not found")
     return {"deleted": True}
@@ -108,7 +121,8 @@ def delete_history(request: Request, entry_id: int) -> dict[str, Any]:
 def export_history_csv(request: Request, days: int = Query(default=0, ge=0, le=3650)) -> Response:
     db = request.app.state.db
     cfg = request.app.state.settings
-    entries = db.list_history(days=None if days == 0 else days, limit=10000)
+    hh_id = resolve_household_id(request)
+    entries = db.list_history(days=None if days == 0 else days, limit=10000, household_id=hh_id)
     buf = io.StringIO()
     writer = csv.writer(buf, delimiter=";")
     writer.writerow(

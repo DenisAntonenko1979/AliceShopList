@@ -25,8 +25,14 @@ class Settings(BaseSettings):
     mqtt_password: str = ""
     mqtt_prefix: str = "alice-shopping"
 
-    # Telegram live message sync
+    # Telegram live message sync (Home Assistant MQTT)
     telegram_debounce_seconds: float = 4.0
+
+    # Standalone multi-household Family Telegram Bot & Mini App (v3.0.0)
+    telegram_bot_token: str = ""
+    telegram_admin_ids: str = ""  # comma-separated Telegram user IDs allowed to /invite & /revoke
+    public_base_url: str = ""     # e.g. https://<NABU_CASA_ID>.ui.nabu.casa
+    webapp_card_path: str = "/app/ha/www/alice-shopping-card.js"
 
     # Alice / Yandex Dialogs
     alice_skill_name: str = "Купить пожрать"

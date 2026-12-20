@@ -1,4 +1,4 @@
-const CARD_VERSION = "2.2.0";
+const CARD_VERSION = "3.0.0";
 const KNOWN_STORES = ["Magnum", "Small", "Galmart", "Arbuz", "Kaspi", "Metro", "Базар"];
 
 function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {

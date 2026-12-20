@@ -5,7 +5,7 @@
   "use strict";
 
 // ==================== frontend/utils.js ====================
-const CARD_VERSION = "2.2.0";
+const CARD_VERSION = "3.0.0";
 const KNOWN_STORES = ["Magnum", "Small", "Galmart", "Arbuz", "Kaspi", "Metro", "Базар"];
 
 function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {
@@ -2796,8 +2796,24 @@ class AliceShoppingCard extends HTMLElement {
     this._quickText = "";
     this._toast = "";
     this._toastTimer = null;
+    this._pollTimer = null;
     this._busy = false;
     this._renderedOnce = false;
+  }
+
+  _isReady() {
+    return Boolean(this._hass || this._config?.webapp_api_base);
+  }
+
+  disconnectedCallback() {
+    if (this._pollTimer) {
+      clearInterval(this._pollTimer);
+      this._pollTimer = null;
+    }
+    if (this._toastTimer) {
+      clearTimeout(this._toastTimer);
+      this._toastTimer = null;
+    }
   }
 
   setConfig(config) {
@@ -2807,6 +2823,16 @@ class AliceShoppingCard extends HTMLElement {
       ...config,
     };
     this._render();
+    if (this._config.webapp_api_base) {
+      this._loadState();
+      if (this._pollTimer) clearInterval(this._pollTimer);
+      this._pollTimer = setInterval(() => {
+        if (document.hidden || this._busy || this._buyingItem || this._editingItem || this._editingCatalog || this._receiptResult || this._priceCompareTarget) {
+          return;
+        }
+        this._loadState(true);
+      }, 5000);
+    }
   }
 
   set hass(hass) {
@@ -2838,6 +2864,30 @@ class AliceShoppingCard extends HTMLElement {
   }
 
   async _api(method, path, body = undefined) {
+    if (this._config?.webapp_api_base) {
+      const base = this._config.webapp_api_base.replace(/\/$/, "");
+      const cleanPath = String(path || "").replace(/^\//, "");
+      const headers = {};
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (this._config.webapp_token) headers["X-Webapp-Token"] = this._config.webapp_token;
+      if (this._config.webapp_user) headers["X-HA-User"] = encodeURIComponent(this._config.webapp_user);
+      const resp = await fetch(`${base}/${cleanPath}`, {
+        method,
+        headers,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+      });
+      const text = await resp.text();
+      let data = {};
+      try {
+        data = text ? JSON.parse(text) : {};
+      } catch (_e) {
+        data = { detail: text };
+      }
+      if (!resp.ok) {
+        throw new Error(data?.detail || `HTTP ${resp.status}`);
+      }
+      return data;
+    }
     if (!this._hass) throw new Error("Home Assistant не готов");
     return await this._hass.callApi(method, `alice_shopping/proxy/${path}`, body);
   }
@@ -2853,7 +2903,7 @@ class AliceShoppingCard extends HTMLElement {
   }
 
   async _loadState(silent = false) {
-    if (!this._hass) return;
+    if (!this._isReady()) return;
     if (!silent) {
       this._loading = true;
       this._render();
@@ -3113,7 +3163,7 @@ class AliceShoppingCard extends HTMLElement {
   }
 
   async _loadHistory(silent = false) {
-    if (!this._hass) return;
+    if (!this._isReady()) return;
     if (!silent) {
       this._historyLoading = true;
       this._render();
@@ -3160,9 +3210,17 @@ class AliceShoppingCard extends HTMLElement {
 
   async _handleExportCsv() {
     try {
-      const resp = await this._hass.fetchWithAuth(
-        `/api/alice_shopping/proxy/history/export.csv?days=${this._historyDays}`
-      );
+      let resp;
+      if (this._config?.webapp_api_base) {
+        const base = this._config.webapp_api_base.replace(/\/$/, "");
+        const headers = {};
+        if (this._config.webapp_token) headers["X-Webapp-Token"] = this._config.webapp_token;
+        resp = await fetch(`${base}/history/export.csv?days=${this._historyDays}`, { headers });
+      } else {
+        resp = await this._hass.fetchWithAuth(
+          `/api/alice_shopping/proxy/history/export.csv?days=${this._historyDays}`
+        );
+      }
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const blob = await resp.blob();
       const url = URL.createObjectURL(blob);
@@ -3180,7 +3238,7 @@ class AliceShoppingCard extends HTMLElement {
   }
 
   async _loadActiveDeals(silent = false) {
-    if (!this._hass) return;
+    if (!this._isReady()) return;
     if (!silent) {
       this._dealsLoading = true;
       this._render();
