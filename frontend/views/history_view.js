@@ -166,9 +166,12 @@ function renderHistoryTab(card, ctx) {
                           .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
                           .join("")}
                       </div>
-                      <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id}" data-compare-name="${escapeHtml(p.display_name)}" data-compare-note="${escapeHtml(p.default_note || "")}">
-                        🔍 Где дешевле?
-                      </button>
+                      <div style="display:flex;gap:6px;align-items:center">
+                        <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id}" data-compare-name="${escapeHtml(p.display_name)}" data-compare-note="${escapeHtml(p.default_note || "")}">
+                          🔍 Где дешевле?
+                        </button>
+                        <button class="btn-ghost" type="button" data-unmark-packaged="${p.catalog_id}" title="Убрать из сравнения фасовок">✕</button>
+                      </div>
                     </div>
                   </div>
                 `;

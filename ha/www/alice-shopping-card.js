@@ -1778,9 +1778,12 @@ function renderHistoryTab(card, ctx) {
                           .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
                           .join("")}
                       </div>
-                      <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id}" data-compare-name="${escapeHtml(p.display_name)}" data-compare-note="${escapeHtml(p.default_note || "")}">
-                        🔍 Где дешевле?
-                      </button>
+                      <div style="display:flex;gap:6px;align-items:center">
+                        <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id}" data-compare-name="${escapeHtml(p.display_name)}" data-compare-note="${escapeHtml(p.default_note || "")}">
+                          🔍 Где дешевле?
+                        </button>
+                        <button class="btn-ghost" type="button" data-unmark-packaged="${p.catalog_id}" title="Убрать из сравнения фасовок">✕</button>
+                      </div>
                     </div>
                   </div>
                 `;
@@ -2975,10 +2978,10 @@ class AliceShoppingCard extends HTMLElement {
     }
   }
 
-  async _handleMarkPackaged(catalogId) {
+  async _handleMarkPackaged(catalogId, isPackaged = true) {
     try {
-      await this._api("PATCH", `catalog/${catalogId}`, { is_packaged: true });
-      this._showToast("📦 Добавлено в сравнение фасованных товаров");
+      await this._api("PATCH", `catalog/${catalogId}`, { is_packaged: isPackaged });
+      this._showToast(isPackaged ? "📦 Добавлено в сравнение фасованных товаров" : "Убрано из сравнения фасовок");
       await this._loadState(true);
       await this._loadPackagedAnalytics(true);
     } catch (err) {
@@ -3254,7 +3257,10 @@ class AliceShoppingCard extends HTMLElement {
       await this._api("PATCH", `catalog/${id}`, body);
       this._showToast(`Карточка сохранена: ${display_name}`);
       await this._loadState(true);
-      if (this._activeTab === "history") await this._loadHistory(true);
+      if (this._activeTab === "history") {
+        await this._loadHistory(true);
+        if (this._historySubTab === "deals") await this._loadPackagedAnalytics(true);
+      }
     } catch (err) {
       this._showToast("Ошибка сохранения карточки");
     }
@@ -3273,7 +3279,10 @@ class AliceShoppingCard extends HTMLElement {
       const res = await this._api("POST", "catalog/merge", { source_id: sourceId, target_id: targetId });
       this._showToast(`🔗 «${srcName}» объединено в «${res?.entry?.display_name || "карточку"}»`);
       await this._loadState(true);
-      if (this._activeTab === "history") await this._loadHistory(true);
+      if (this._activeTab === "history") {
+        await this._loadHistory(true);
+        if (this._historySubTab === "deals") await this._loadPackagedAnalytics(true);
+      }
     } catch (err) {
       this._showToast("Не удалось объединить карточки");
     }
@@ -3286,6 +3295,9 @@ class AliceShoppingCard extends HTMLElement {
       await this._api("DELETE", `catalog/${id}`);
       this._showToast("Карточка удалена");
       await this._loadState(true);
+      if (this._activeTab === "history" && this._historySubTab === "deals") {
+        await this._loadPackagedAnalytics(true);
+      }
     } catch (err) {
       this._showToast("Ошибка удаления карточки");
     }
@@ -3487,7 +3499,13 @@ class AliceShoppingCard extends HTMLElement {
     root.querySelector("#btn-check-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(false));
     root.querySelector("#btn-refresh-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(true));
     root.querySelectorAll("[data-mark-packaged]").forEach((el) => {
-      el.addEventListener("click", () => this._handleMarkPackaged(Number(el.dataset.markPackaged)));
+      el.addEventListener("click", () => this._handleMarkPackaged(Number(el.dataset.markPackaged), true));
+    });
+    root.querySelectorAll("[data-unmark-packaged]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleMarkPackaged(Number(el.dataset.unmarkPackaged), false);
+      });
     });
     root.querySelectorAll("[data-compare-cat]").forEach((el) => {
       el.addEventListener("click", (e) => {
