@@ -90,19 +90,36 @@ class FamilyTelegramBot:
             me = await self._tg("getMe")
             self.bot_username = str((me or {}).get("username") or "")
             logger.info("FamilyTelegramBot connected as @%s (admins=%s)", self.bot_username, sorted(self._admin_ids))
-            await self._tg(
-                "setMyCommands",
-                {
-                    "commands": [
-                        {"command": "start", "description": "Открыть меню и список покупок"},
-                        {"command": "list", "description": "Показать текущий список"},
-                        {"command": "new", "description": "Начать новый список покупок"},
-                        {"command": "stats", "description": "Расходы за 30 дней"},
-                        {"command": "family", "description": "Добавить родного или группу в семью"},
-                        {"command": "alice", "description": "Подключить Яндекс Алису (код)"},
-                    ]
-                },
-            )
+            user_commands = [
+                {"command": "start", "description": "Открыть меню и список покупок"},
+                {"command": "list", "description": "Показать текущий список"},
+                {"command": "new", "description": "Начать новый список покупок"},
+                {"command": "stats", "description": "Расходы за 30 дней"},
+                {"command": "family", "description": "Добавить родного или группу в семью"},
+                {"command": "alice", "description": "Подключить Яндекс Алису (код)"},
+                {"command": "join", "description": "Войти по коду семьи (FAM/JOIN)"},
+            ]
+            await self._tg("setMyCommands", {"commands": user_commands})
+            admin_commands = [
+                {"command": "invite", "description": "Пригласить новую семью (/invite Мама)"},
+                {"command": "families", "description": "Список всех подключённых семей"},
+                {"command": "revoke", "description": "Отключить доступ семье (/revoke id)"},
+                {"command": "restore", "description": "Вернуть доступ семье (/restore id)"},
+                {"command": "bind_home", "description": "Привязать чат к основной семье"},
+                {"command": "alice_home", "description": "Код Алисы для основной семьи"},
+                *user_commands,
+            ]
+            for admin_id in self._admin_ids:
+                try:
+                    await self._tg(
+                        "setMyCommands",
+                        {
+                            "commands": admin_commands,
+                            "scope": {"type": "chat", "chat_id": admin_id},
+                        },
+                    )
+                except Exception as exc:
+                    logger.info("setMyCommands for admin %s skipped: %s", admin_id, exc)
         except Exception as exc:
             logger.warning("FamilyTelegramBot init check failed: %s", exc)
 
@@ -399,6 +416,20 @@ class FamilyTelegramBot:
                     await self._send_welcome_bound(chat_id, hh, is_new=(status == "created"))
                 else:
                     await self._tg("sendMessage", {"chat_id": chat_id, "text": f"❌ {status}"})
+                return
+
+            if lower.startswith("/join"):
+                await self._tg(
+                    "sendMessage",
+                    {
+                        "chat_id": chat_id,
+                        "text": (
+                            "🔑 Укажите код приглашения после команды, например:\n"
+                            "/join JOIN-A1B2\n"
+                            "или просто отправьте код сообщением."
+                        ),
+                    },
+                )
                 return
 
             binding = self.db.get_telegram_binding(chat_id)
