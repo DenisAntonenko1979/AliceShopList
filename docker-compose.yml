@@ -1,0 +1,24 @@
+services:
+  alice-shopping:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: alice_shopping
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=${TZ:-Asia/Tashkent}
+      - DB_PATH=/data/shopping.db
+      - PORT=${PORT:-8126}
+    volumes:
+      - ./data:/data
+    ports:
+      - "${PORT:-8126}:${PORT:-8126}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8126/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

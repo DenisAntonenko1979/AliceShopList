@@ -1,0 +1,10 @@
+{
+  "domain": "alice_shopping",
+  "name": "Alice Shopping (Купить пожрать)",
+  "version": "1.5.0",
+  "documentation": "https://github.com/DenisAntonenko1979/AliceShopList",
+  "requirements": [],
+  "dependencies": ["http"],
+  "codeowners": [],
+  "iot_class": "local_push"
+}

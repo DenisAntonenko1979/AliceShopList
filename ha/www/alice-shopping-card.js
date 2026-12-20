@@ -1,0 +1,3187 @@
+/* Alice Shopping Card — нативный дашборд списка покупок «Купить пожрать» для Home Assistant.
+ * Работает дома и в магазине через Nabu Casa (через прокси custom_components/alice_shopping).
+ */
+
+const CARD_VERSION = "1.5.0";
+
+function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Не удалось прочитать фото"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Формат фото не поддерживается"));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          const ratio = Math.min(maxSide / width, maxSide / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL("image/jpeg", quality);
+        resolve({ base64: dataUrl.split(",")[1], mime_type: "image/jpeg" });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function formatQtyNum(q) {
+  const n = Number(q);
+  if (!Number.isFinite(n)) return "1";
+  return Number.isInteger(n) ? String(n) : String(Math.round(n * 1000) / 1000);
+}
+
+function formatMoney(val, currency = "₸") {
+  if (val === null || val === undefined || val === "") return "";
+  const n = Number(val);
+  if (!Number.isFinite(n)) return "";
+  return `${n.toLocaleString("ru-RU")} ${currency}`;
+}
+
+function formatLocalDay(isoStr) {
+  try {
+    const d = new Date(isoStr);
+    const today = new Date();
+    const yesterday = new Date();
+    yesterday.setDate(today.getDate() - 1);
+    const key = (dt) => `${dt.getFullYear()}-${dt.getMonth()}-${dt.getDate()}`;
+    if (key(d) === key(today)) return "Сегодня";
+    if (key(d) === key(yesterday)) return "Вчера";
+    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: d.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
+  } catch {
+    return isoStr.slice(0, 10);
+  }
+}
+
+function formatLocalTime(isoStr) {
+  try {
+    return new Date(isoStr).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function stepForUnit(unit, currentQty) {
+  if (unit === "г" || unit === "мл") {
+    return currentQty <= 200 ? 50 : 100;
+  }
+  if (unit === "кг" || unit === "л") {
+    return 0.5;
+  }
+  return 1;
+}
+
+class AliceShoppingCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._hass = null;
+    this._config = {};
+    this._state = null;
+    this._loading = false;
+    this._error = "";
+    this._lastSensorVersion = null;
+    this._editingItem = null;
+    this._buyingItem = null;
+    this._newListModal = false;
+    this._selectedListId = null;
+    this._expandedTrips = new Set();
+    this._activeTab = "list"; // "list" | "menu" | "history"
+    this._menuSubTab = "recipe"; // "recipe" | "holiday" | "favorites" | "nutrition"
+    this._recipeQuery = "";
+    this._recipeServings = 4;
+    this._generatedRecipe = null;
+    this._recipeIngSelected = [];
+    this._recipeLoading = false;
+    this._holidayGuests = 6;
+    this._holidayStyle = "Классический праздничный стол";
+    this._holidayWishes = "";
+    this._holidayMenu = null;
+    this._holidayIngSelected = [];
+    this._holidayLoading = false;
+    this._favorites = [];
+    this._favoritesLoaded = false;
+    this._activeFavRecipe = null;
+    this._favScaleServings = 4;
+    this._favIngSelected = [];
+    this._nutritionQuery = "";
+    this._nutritionResult = null;
+    this._nutritionLoading = false;
+    this._receiptScanning = false;
+    this._receiptResult = null;
+    this._receiptApplying = false;
+    this._historyDays = 30;
+    this._historySubTab = "analytics"; // "analytics" | "catalog"
+    this._catalogSearch = "";
+    this._editingCatalog = null;
+    this._mergingCatalog = null;
+    this._history = null;
+    this._historyLoading = false;
+    this._editingHistoryEntry = null;
+    this._showChecked = true;
+    this._search = "";
+    this._quickText = "";
+    this._toast = "";
+    this._toastTimer = null;
+    this._busy = false;
+    this._renderedOnce = false;
+  }
+
+  setConfig(config) {
+    this._config = {
+      title: "Купить пожрать",
+      version_entity: "sensor.alice_shopping_version",
+      ...config,
+    };
+    this._render();
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+
+    const verEntity = this._config.version_entity || "sensor.alice_shopping_version";
+    const sensorState = hass?.states?.[verEntity]?.state;
+
+    if (first) {
+      this._lastSensorVersion = sensorState ?? null;
+      this._loadState();
+      return;
+    }
+
+    if (sensorState && sensorState !== "unknown" && sensorState !== "unavailable" && sensorState !== this._lastSensorVersion) {
+      this._lastSensorVersion = sensorState;
+      this._loadState(true);
+      if (this._activeTab === "history") {
+        this._loadHistory(true);
+      }
+    }
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  async _api(method, path, body = undefined) {
+    if (!this._hass) throw new Error("Home Assistant не готов");
+    return await this._hass.callApi(method, `alice_shopping/proxy/${path}`, body);
+  }
+
+  _showToast(msg) {
+    this._toast = msg;
+    if (this._toastTimer) clearTimeout(this._toastTimer);
+    this._render();
+    this._toastTimer = setTimeout(() => {
+      this._toast = "";
+      this._render();
+    }, 2600);
+  }
+
+  async _loadState(silent = false) {
+    if (!this._hass) return;
+    if (!silent) {
+      this._loading = true;
+      this._render();
+    }
+    try {
+      const qs = this._selectedListId ? `?list_id=${this._selectedListId}` : "";
+      const data = await this._api("GET", `state${qs}`);
+      this._state = data;
+      if (data?.current_list?.id) {
+        this._selectedListId = data.current_list.id;
+      }
+      this._error = "";
+    } catch (err) {
+      this._error = err?.message || err?.body?.detail || "Не удалось подключиться к сервису списка покупок";
+    } finally {
+      this._loading = false;
+      this._render();
+    }
+  }
+
+  async _handleCreateNewList(ev) {
+    ev.preventDefault();
+    const form = ev.target;
+    const title = form.querySelector('[name="title"]')?.value?.trim() || null;
+    const closePrev = form.querySelector('[name="close_previous"]')?.checked ?? true;
+    const carryOver = form.querySelector('[name="carry_over"]')?.checked ?? false;
+    this._newListModal = false;
+    this._render();
+    try {
+      const res = await this._api("POST", "lists", {
+        title,
+        close_previous: closePrev,
+        carry_over_unchecked: carryOver,
+      });
+      if (res?.list?.id) this._selectedListId = res.list.id;
+      this._showToast(`Открыт список: ${res?.list?.title || "Новый список"}`);
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Не удалось создать список");
+    }
+  }
+
+  async _handleRenameCurrentList() {
+    const cur = this._state?.current_list;
+    if (!cur) return;
+    const next = window.prompt("Новое название списка:", cur.title);
+    if (!next || !next.trim() || next.trim() === cur.title) return;
+    try {
+      await this._api("PATCH", `lists/${cur.id}`, { title: next.trim() });
+      this._showToast(`Переименовано: ${next.trim()}`);
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Ошибка переименования");
+    }
+  }
+
+  async _handleQuickAdd(rawText) {
+    const text = (rawText || "").trim();
+    if (!text || this._busy) return;
+    this._busy = true;
+    this._render();
+    try {
+      const res = await this._api("POST", "items/quick", {
+        text,
+        list_id: this._selectedListId,
+      });
+      this._quickText = "";
+      const rolled = (res.actions || []).includes("created_new_list");
+      if (rolled && res.items?.[0]?.list_id) {
+        this._selectedListId = res.items[0].list_id;
+      }
+      const names = (res.items || []).map((i) => i.name).join(", ");
+      this._showToast(rolled ? `Новый список! Добавлено: ${names}` : (names ? `Добавлено: ${names}` : "Добавлено"));
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.message || "не удалось добавить"}`);
+    } finally {
+      this._busy = false;
+      this._render();
+      const inp = this.shadowRoot?.querySelector("#quick-input");
+      if (inp) inp.focus();
+    }
+  }
+
+  async _handleAddFromCatalog(entry) {
+    try {
+      const res = await this._api("POST", "items", {
+        name: entry.display_name,
+        quantity: entry.default_qty,
+        unit: entry.default_unit,
+        category: entry.category,
+        note: entry.default_note || "",
+        list_id: this._selectedListId,
+      });
+      if (res?.action === "created_new_list" && res?.item?.list_id) {
+        this._selectedListId = res.item.list_id;
+      }
+      this._showToast(
+        res?.action === "created_new_list"
+          ? `Новый список! Добавлено: ${entry.display_name}`
+          : `Добавлено: ${entry.display_name}`
+      );
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Не удалось добавить");
+    }
+  }
+
+  async _handleToggle(item) {
+    if (!item.checked) {
+      // Сначала спрашиваем цену, потом переносим в «Куплено»
+      this._buyingItem = { ...item };
+      this._render();
+      setTimeout(() => {
+        const inp = this.shadowRoot?.querySelector('#buy-form [name="price"]');
+        if (inp) {
+          inp.focus();
+          inp.select();
+        }
+      }, 30);
+      return;
+    }
+    // Снятие галочки с купленного — сразу без модалки
+    item.checked = false;
+    this._render();
+    try {
+      await this._api("PATCH", `items/${item.id}`, { checked: false });
+      await this._loadState(true);
+    } catch (err) {
+      item.checked = true;
+      this._render();
+      this._showToast("Ошибка сохранения");
+    }
+  }
+
+  async _handleConfirmBuy(ev, skipPrice = false) {
+    if (ev) ev.preventDefault();
+    if (!this._buyingItem) return;
+    const item = this._buyingItem;
+    const form = this.shadowRoot?.querySelector("#buy-form");
+    let priceVal = null;
+    let qtyVal = Number(item.quantity);
+
+    if (form) {
+      const qtyRaw = form.querySelector('[name="quantity"]')?.value?.trim().replace(",", ".");
+      if (qtyRaw) {
+        const parsedQty = parseFloat(qtyRaw);
+        if (Number.isFinite(parsedQty) && parsedQty > 0) qtyVal = parsedQty;
+      }
+      if (!skipPrice) {
+        const rawPrice = form.querySelector('[name="price"]')?.value?.trim().replace(/\s+/g, "").replace(",", ".");
+        if (rawPrice !== undefined && rawPrice !== "") {
+          const parsed = parseFloat(rawPrice);
+          if (Number.isFinite(parsed) && parsed >= 0) priceVal = parsed;
+        }
+      }
+    }
+
+    const payload = { checked: true, quantity: qtyVal };
+    if (priceVal !== null) payload.price = priceVal;
+
+    this._buyingItem = null;
+    this._render();
+    try {
+      await this._api("PATCH", `items/${item.id}`, payload);
+      const cur = this._state?.currency || "₸";
+      this._showToast(
+        priceVal !== null
+          ? `✅ ${item.name} — ${formatMoney(priceVal, cur)}`
+          : `✅ Куплено: ${item.name}`
+      );
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Ошибка сохранения");
+    }
+  }
+
+  async _handleStepQty(item, direction) {
+    const step = stepForUnit(item.unit, Number(item.quantity));
+    const current = Number(item.quantity);
+    let next = Math.round((current + direction * step) * 1000) / 1000;
+    if (next <= 0) {
+      if (step < 1) next = step;
+      else return;
+    }
+    item.quantity = next;
+    this._render();
+    try {
+      await this._api("PATCH", `items/${item.id}`, { quantity: next });
+      await this._loadState(true);
+    } catch (err) {
+      item.quantity = current;
+      this._render();
+      this._showToast("Ошибка обновления количества");
+    }
+  }
+
+  async _handleSaveEdit(ev) {
+    ev.preventDefault();
+    if (!this._editingItem) return;
+    const form = ev.target;
+    const name = form.querySelector('[name="name"]').value.trim();
+    const qtyRaw = form.querySelector('[name="quantity"]').value.replace(",", ".");
+    const quantity = Math.max(0.05, parseFloat(qtyRaw) || 1);
+    const unit = form.querySelector('[name="unit"]').value;
+    const category = form.querySelector('[name="category"]').value;
+    const note = form.querySelector('[name="note"]').value.trim();
+
+    if (!name) return;
+
+    const id = this._editingItem.id;
+    this._editingItem = null;
+    this._render();
+    try {
+      await this._api("PATCH", `items/${id}`, { name, quantity, unit, category, note });
+      this._showToast(`Сохранено: ${name}`);
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Ошибка сохранения");
+    }
+  }
+
+  async _handleDeleteItem(itemId) {
+    this._editingItem = null;
+    this._render();
+    try {
+      await this._api("DELETE", `items/${itemId}`);
+      this._showToast("Позиция удалена");
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Ошибка удаления");
+    }
+  }
+
+  async _handleClearChecked() {
+    try {
+      const qs = this._selectedListId ? `?list_id=${this._selectedListId}` : "";
+      const res = await this._api("POST", `items/clear-checked${qs}`, {});
+      this._showToast(`Очищено: ${res.removed || 0}`);
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Ошибка очистки");
+    }
+  }
+
+  async _handleTelegramSync(forceNew) {
+    if (forceNew && !window.confirm("Отправить НОВЫЙ пост в Telegram-канал? Старый останется в истории.")) {
+      return;
+    }
+    try {
+      await this._api("POST", "telegram/sync", { force_new: forceNew });
+      this._showToast(forceNew ? "Отправлен новый пост в Telegram" : "Пост в Telegram обновлён");
+    } catch (err) {
+      this._showToast("Не удалось обновить Telegram");
+    }
+  }
+
+  async _loadHistory(silent = false) {
+    if (!this._hass) return;
+    if (!silent) {
+      this._historyLoading = true;
+      this._render();
+    }
+    try {
+      this._history = await this._api("GET", `history?days=${this._historyDays}`);
+    } catch (err) {
+      this._showToast("Не удалось загрузить историю");
+    } finally {
+      this._historyLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleSaveHistoryPrice(ev) {
+    ev.preventDefault();
+    if (!this._editingHistoryEntry) return;
+    const form = ev.target;
+    const raw = form.querySelector('[name="price"]').value.trim().replace(/\s+/g, "").replace(",", ".");
+    const note = form.querySelector('[name="note"]').value.trim();
+    const id = this._editingHistoryEntry.id;
+    const body = raw === "" ? { clear_price: true, note } : { price: Math.max(0, parseFloat(raw) || 0), note };
+    this._editingHistoryEntry = null;
+    this._render();
+    try {
+      await this._api("PATCH", `history/${id}`, body);
+      this._showToast("Цена сохранена");
+      await this._loadHistory(true);
+    } catch (err) {
+      this._showToast("Ошибка сохранения цены");
+    }
+  }
+
+  async _handleDeleteHistory(entryId) {
+    try {
+      await this._api("DELETE", `history/${entryId}`);
+      this._showToast("Запись удалена из истории");
+      await this._loadHistory(true);
+    } catch (err) {
+      this._showToast("Ошибка удаления записи");
+    }
+  }
+
+  async _handleExportCsv() {
+    try {
+      const resp = await this._hass.fetchWithAuth(`/api/alice_shopping/proxy/history/export.csv?days=${this._historyDays}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `shopping_history_${this._historyDays || "all"}d.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      this._showToast("CSV выгружен");
+    } catch (err) {
+      this._showToast("Ошибка экспорта CSV");
+    }
+  }
+
+  // --- Рецепты, Новый год, КБЖУ, Сканер чеков ---
+
+  async _loadFavorites() {
+    try {
+      const res = await this._api("GET", "recipes");
+      this._favorites = res.recipes || [];
+      this._favoritesLoaded = true;
+      this._render();
+    } catch (err) {
+      this._showToast("Не удалось загрузить избранные рецепты");
+    }
+  }
+
+  async _handleGenerateRecipe(ev) {
+    if (ev) ev.preventDefault();
+    const q = (this._recipeQuery || "").trim();
+    if (!q || this._recipeLoading) return;
+    this._recipeLoading = true;
+    this._render();
+    try {
+      const res = await this._api("POST", "recipes/generate", {
+        query: q,
+        servings: Number(this._recipeServings) || 4,
+      });
+      this._generatedRecipe = res.recipe;
+      this._recipeIngSelected = (res.recipe.ingredients || []).map((i) => !i.pantry_staple);
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось подобрать рецепт"}`);
+    } finally {
+      this._recipeLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleSaveGeneratedRecipe() {
+    if (!this._generatedRecipe) return;
+    try {
+      await this._api("POST", "recipes", this._generatedRecipe);
+      this._showToast("⭐ Рецепт сохранён в избранное");
+      this._favoritesLoaded = false;
+    } catch (err) {
+      this._showToast("Не удалось сохранить рецепт");
+    }
+  }
+
+  async _handleDeleteFavorite(id) {
+    try {
+      await this._api("DELETE", `recipes/${id}`);
+      if (this._activeFavRecipe?.id === id) this._activeFavRecipe = null;
+      this._showToast("Рецепт удалён");
+      await this._loadFavorites();
+    } catch (err) {
+      this._showToast("Ошибка удаления");
+    }
+  }
+
+  async _handleAddIngredientsToList(ingredients, selectedFlags, { createListTitle = null, scale = 1 } = {}) {
+    const chosen = [];
+    ingredients.forEach((ing, idx) => {
+      if (!selectedFlags[idx]) return;
+      const qty = Math.max(0.05, Math.round(Number(ing.quantity) * scale * 100) / 100);
+      chosen.push({
+        name: ing.name,
+        quantity: qty,
+        unit: ing.unit || "шт",
+        category: ing.category || "other",
+        note: ing.note || "",
+      });
+    });
+    if (!chosen.length) {
+      this._showToast("Выберите хотя бы один ингредиент");
+      return;
+    }
+    try {
+      const res = await this._api("POST", "recipes/add-ingredients", {
+        ingredients: chosen,
+        list_id: createListTitle ? null : this._selectedListId,
+        create_list_title: createListTitle,
+        close_previous: false,
+      });
+      if (res.list_id) this._selectedListId = res.list_id;
+      this._showToast(
+        createListTitle
+          ? `🎄 Создан список «${createListTitle}» (${res.added} поз.)`
+          : `🛒 Добавлено в список: ${res.added} поз.`
+      );
+      this._activeTab = "list";
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Не удалось перенести ингредиенты");
+    }
+  }
+
+  async _handleGenerateHolidayMenu(ev) {
+    if (ev) ev.preventDefault();
+    if (this._holidayLoading) return;
+    this._holidayLoading = true;
+    this._render();
+    try {
+      const res = await this._api("POST", "menu/holiday", {
+        occasion: "Новый год",
+        guests: Number(this._holidayGuests) || 6,
+        style: this._holidayStyle,
+        wishes: this._holidayWishes,
+      });
+      this._holidayMenu = res.menu;
+      this._holidayIngSelected = (res.menu.consolidated_ingredients || []).map((i) => !i.pantry_staple);
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось составить меню"}`);
+    } finally {
+      this._holidayLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleLookupNutrition(ev) {
+    if (ev) ev.preventDefault();
+    const q = (this._nutritionQuery || "").trim();
+    if (!q || this._nutritionLoading) return;
+    this._nutritionLoading = true;
+    this._render();
+    try {
+      const res = await this._api("POST", "nutrition", { product: q });
+      this._nutritionResult = res.nutrition;
+    } catch (err) {
+      this._showToast("Не удалось определить калорийность");
+    } finally {
+      this._nutritionLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleReceiptFilePicked(file) {
+    if (!file || this._receiptScanning) return;
+    this._receiptScanning = true;
+    this._receiptResult = null;
+    this._render();
+    try {
+      const { base64, mime_type } = await resizeImageToBase64(file, 1400, 0.82);
+      const res = await this._api("POST", "receipts/scan", {
+        image_base64: base64,
+        mime_type,
+        list_id: this._selectedListId,
+      });
+      res.items = (res.items || []).map((it) => ({ ...it, include: true }));
+      this._receiptResult = res;
+    } catch (err) {
+      this._showToast(`Ошибка сканирования чека: ${err?.body?.detail || err?.message || "таймаут"}`);
+    } finally {
+      this._receiptScanning = false;
+      this._render();
+    }
+  }
+
+  async _handleApplyReceipt() {
+    if (!this._receiptResult || this._receiptApplying) return;
+    this._receiptApplying = true;
+    this._render();
+    try {
+      const res = await this._api("POST", "receipts/apply", {
+        store: this._receiptResult.store || "Magnum",
+        list_id: this._receiptResult.list_id || this._selectedListId,
+        items: this._receiptResult.items.map((it) => ({
+          clean_name: it.clean_name,
+          quantity: Number(it.quantity) || 1,
+          unit: it.unit || "шт",
+          category: it.category || "other",
+          price: it.price !== "" && it.price !== null && it.price !== undefined ? Number(it.price) : null,
+          matched_item_id: it.matched_item_id || null,
+          include: Boolean(it.include),
+        })),
+      });
+      this._receiptResult = null;
+      this._showToast(`🧾 Чек (${res.store}): совпало ${res.matched}, добавлено ${res.added}`);
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Не удалось применить чек");
+    } finally {
+      this._receiptApplying = false;
+      this._render();
+    }
+  }
+
+  _getQuickSuggestions(rawText) {
+    const q = (rawText || "").trim().toLowerCase().replace(/ё/g, "е");
+    if (!q || q.length < 2 || q.includes(",")) return [];
+    const catalog = this._state?.catalog || [];
+    const matches = [];
+    for (const c of catalog) {
+      const dn = (c.normalized_name || "").toLowerCase();
+      const aliases = (c.aliases || []).map((a) => String(a).toLowerCase().replace(/ё/g, "е"));
+      if (dn.startsWith(q) || dn.includes(q) || aliases.some((a) => a.includes(q))) {
+        matches.push(c);
+      }
+      if (matches.length >= 6) break;
+    }
+    return matches;
+  }
+
+  async _handleSaveCatalogCard(ev) {
+    ev.preventDefault();
+    if (!this._editingCatalog) return;
+    const form = ev.target;
+    const display_name = form.querySelector('[name="display_name"]').value.trim();
+    const default_qty = Math.max(0.05, parseFloat(form.querySelector('[name="default_qty"]').value.replace(",", ".")) || 1);
+    const default_unit = form.querySelector('[name="default_unit"]').value;
+    const category = form.querySelector('[name="category"]').value;
+    const default_note = form.querySelector('[name="default_note"]').value.trim();
+    const aliasesRaw = form.querySelector('[name="aliases"]').value;
+    const aliases = aliasesRaw.split(",").map((s) => s.trim()).filter(Boolean);
+    const is_packaged = Boolean(form.querySelector('[name="is_packaged"]')?.checked);
+    const priceRaw = form.querySelector('[name="last_price"]').value.trim().replace(/\s+/g, "").replace(",", ".");
+    const body = {
+      display_name,
+      default_qty,
+      default_unit,
+      category,
+      default_note,
+      aliases,
+      is_packaged,
+      ...(priceRaw === "" ? { clear_price: true } : { last_price: Math.max(0, parseFloat(priceRaw) || 0) }),
+    };
+    const id = this._editingCatalog.id;
+    this._editingCatalog = null;
+    this._render();
+    try {
+      await this._api("PATCH", `catalog/${id}`, body);
+      this._showToast(`Карточка сохранена: ${display_name}`);
+      await this._loadState(true);
+      if (this._activeTab === "history") await this._loadHistory(true);
+    } catch (err) {
+      this._showToast("Ошибка сохранения карточки");
+    }
+  }
+
+  async _handleMergeCatalog(ev) {
+    ev.preventDefault();
+    if (!this._mergingCatalog) return;
+    const targetId = Number(ev.target.querySelector('[name="target_id"]').value);
+    const sourceId = this._mergingCatalog.id;
+    const srcName = this._mergingCatalog.display_name;
+    if (!targetId || targetId === sourceId) return;
+    this._mergingCatalog = null;
+    this._render();
+    try {
+      const res = await this._api("POST", "catalog/merge", { source_id: sourceId, target_id: targetId });
+      this._showToast(`🔗 «${srcName}» объединено в «${res?.entry?.display_name || "карточку"}»`);
+      await this._loadState(true);
+      if (this._activeTab === "history") await this._loadHistory(true);
+    } catch (err) {
+      this._showToast("Не удалось объединить карточки");
+    }
+  }
+
+  async _handleDeleteCatalogCard(id) {
+    this._editingCatalog = null;
+    this._render();
+    try {
+      await this._api("DELETE", `catalog/${id}`);
+      this._showToast("Карточка удалена");
+      await this._loadState(true);
+    } catch (err) {
+      this._showToast("Ошибка удаления карточки");
+    }
+  }
+
+  _bindEvents() {
+    const root = this.shadowRoot;
+    if (!root) return;
+
+    const quickInput = root.querySelector("#quick-input");
+    if (quickInput) {
+      quickInput.addEventListener("input", (e) => {
+        this._quickText = e.target.value;
+        this._renderSuggestionsOnly();
+      });
+      quickInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          this._handleQuickAdd(this._quickText);
+        }
+      });
+    }
+    this._bindSuggestionClicks();
+
+    root.querySelector("#quick-btn")?.addEventListener("click", () => {
+      this._handleQuickAdd(this._quickText);
+    });
+
+    root.querySelector("#btn-refresh")?.addEventListener("click", () => {
+      if (this._activeTab === "history") this._loadHistory(false);
+      else this._loadState(false);
+    });
+    root.querySelector("#btn-tg-sync")?.addEventListener("click", () => this._handleTelegramSync(false));
+    root.querySelector("#btn-tg-new")?.addEventListener("click", () => this._handleTelegramSync(true));
+
+    root.querySelectorAll("[data-tab]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const nextTab = el.dataset.tab;
+        if (nextTab === this._activeTab) return;
+        this._activeTab = nextTab;
+        this._render();
+        if (nextTab === "history") this._loadHistory(false);
+        if (nextTab === "menu" && this._menuSubTab === "favorites" && !this._favoritesLoaded) {
+          this._loadFavorites();
+        }
+      });
+    });
+
+    root.querySelector("#btn-scan-receipt")?.addEventListener("click", () => {
+      root.querySelector("#receipt-file-input")?.click();
+    });
+    root.querySelector("#receipt-file-input")?.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (f) this._handleReceiptFilePicked(f);
+    });
+    root.querySelector("#receipt-modal-close")?.addEventListener("click", () => {
+      this._receiptResult = null;
+      this._render();
+    });
+    root.querySelector("#btn-apply-receipt")?.addEventListener("click", () => this._handleApplyReceipt());
+    root.querySelectorAll("[data-rcpt-chk]").forEach((el) => {
+      el.addEventListener("change", (e) => {
+        const idx = Number(el.dataset.rcptChk);
+        if (this._receiptResult?.items?.[idx]) {
+          this._receiptResult.items[idx].include = e.target.checked;
+        }
+      });
+    });
+    root.querySelectorAll("[data-rcpt-price]").forEach((el) => {
+      el.addEventListener("input", (e) => {
+        const idx = Number(el.dataset.rcptPrice);
+        if (this._receiptResult?.items?.[idx]) {
+          this._receiptResult.items[idx].price = e.target.value.replace(",", ".");
+        }
+      });
+    });
+
+    // Вкладка Меню и Новый год
+    root.querySelectorAll("[data-menu-sub]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._menuSubTab = el.dataset.menuSub;
+        this._render();
+        if (this._menuSubTab === "favorites" && !this._favoritesLoaded) {
+          this._loadFavorites();
+        }
+      });
+    });
+
+    root.querySelector("#recipe-query-input")?.addEventListener("input", (e) => {
+      this._recipeQuery = e.target.value;
+    });
+    root.querySelector("#recipe-servings-select")?.addEventListener("change", (e) => {
+      this._recipeServings = Number(e.target.value) || 4;
+    });
+    root.querySelector("#recipe-gen-form")?.addEventListener("submit", (e) => this._handleGenerateRecipe(e));
+    root.querySelectorAll("[data-rec-ing]").forEach((el) => {
+      el.addEventListener("change", (e) => {
+        this._recipeIngSelected[Number(el.dataset.recIng)] = e.target.checked;
+      });
+    });
+    root.querySelector("#btn-save-recipe")?.addEventListener("click", () => this._handleSaveGeneratedRecipe());
+    root.querySelector("#btn-add-rec-ings")?.addEventListener("click", () => {
+      if (this._generatedRecipe) {
+        this._handleAddIngredientsToList(this._generatedRecipe.ingredients || [], this._recipeIngSelected);
+      }
+    });
+
+    root.querySelector("#hol-guests-select")?.addEventListener("change", (e) => {
+      this._holidayGuests = Number(e.target.value) || 6;
+    });
+    root.querySelector("#hol-style-select")?.addEventListener("change", (e) => {
+      this._holidayStyle = e.target.value;
+    });
+    root.querySelector("#hol-wishes-input")?.addEventListener("input", (e) => {
+      this._holidayWishes = e.target.value;
+    });
+    root.querySelector("#holiday-gen-form")?.addEventListener("submit", (e) => this._handleGenerateHolidayMenu(e));
+    root.querySelectorAll("[data-hol-ing]").forEach((el) => {
+      el.addEventListener("change", (e) => {
+        this._holidayIngSelected[Number(el.dataset.holIng)] = e.target.checked;
+      });
+    });
+    root.querySelector("#btn-hol-new-list")?.addEventListener("click", () => {
+      if (this._holidayMenu) {
+        this._handleAddIngredientsToList(
+          this._holidayMenu.consolidated_ingredients || [],
+          this._holidayIngSelected,
+          { createListTitle: `🎄 Новый год (${this._holidayMenu.guests} чел.)` }
+        );
+      }
+    });
+    root.querySelector("#btn-hol-cur-list")?.addEventListener("click", () => {
+      if (this._holidayMenu) {
+        this._handleAddIngredientsToList(
+          this._holidayMenu.consolidated_ingredients || [],
+          this._holidayIngSelected
+        );
+      }
+    });
+
+    root.querySelectorAll("[data-open-fav]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const fid = Number(el.dataset.openFav);
+        const fav = this._favorites.find((f) => f.id === fid);
+        if (fav) {
+          this._activeFavRecipe = fav;
+          this._favScaleServings = fav.servings || 4;
+          this._favIngSelected = (fav.ingredients || []).map((i) => !i.pantry_staple);
+          this._render();
+        }
+      });
+    });
+    root.querySelectorAll("[data-del-fav]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (window.confirm("Удалить рецепт из избранного?")) {
+          this._handleDeleteFavorite(Number(el.dataset.delFav));
+        }
+      });
+    });
+    root.querySelector("#fav-scale-select")?.addEventListener("change", (e) => {
+      this._favScaleServings = Number(e.target.value) || 4;
+      this._render();
+    });
+    root.querySelectorAll("[data-fav-ing]").forEach((el) => {
+      el.addEventListener("change", (e) => {
+        this._favIngSelected[Number(el.dataset.favIng)] = e.target.checked;
+      });
+    });
+    root.querySelector("#btn-add-fav-ings")?.addEventListener("click", () => {
+      if (this._activeFavRecipe) {
+        const scale = this._favScaleServings / (this._activeFavRecipe.servings || 4);
+        this._handleAddIngredientsToList(this._activeFavRecipe.ingredients || [], this._favIngSelected, { scale });
+      }
+    });
+    root.querySelector("#btn-fav-back")?.addEventListener("click", () => {
+      this._activeFavRecipe = null;
+      this._render();
+    });
+
+    root.querySelector("#nutr-input")?.addEventListener("input", (e) => {
+      this._nutritionQuery = e.target.value;
+    });
+    root.querySelector("#nutr-form")?.addEventListener("submit", (e) => this._handleLookupNutrition(e));
+
+    // Подвкладки Истории (Аналитика / Карточки продуктов)
+    root.querySelectorAll("[data-hist-sub]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._historySubTab = el.dataset.histSub;
+        this._render();
+      });
+    });
+    root.querySelector("#cat-search-input")?.addEventListener("input", (e) => {
+      const pos = e.target.selectionStart;
+      this._catalogSearch = e.target.value;
+      this._render();
+      const nextInp = this.shadowRoot?.querySelector("#cat-search-input");
+      if (nextInp) {
+        nextInp.focus();
+        nextInp.setSelectionRange(pos, pos);
+      }
+    });
+    root.querySelectorAll("[data-edit-cat]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = Number(el.dataset.editCat);
+        const card = (this._state?.catalog || []).find((c) => c.id === id);
+        if (card) {
+          this._editingCatalog = { ...card };
+          this._render();
+        }
+      });
+    });
+    root.querySelectorAll("[data-merge-cat]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = Number(el.dataset.mergeCat);
+        const card = (this._state?.catalog || []).find((c) => c.id === id);
+        if (card) {
+          this._mergingCatalog = { ...card };
+          this._render();
+        }
+      });
+    });
+    root.querySelector("#cat-modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "cat-modal-backdrop") {
+        this._editingCatalog = null;
+        this._render();
+      }
+    });
+    root.querySelector("#cat-modal-close")?.addEventListener("click", () => {
+      this._editingCatalog = null;
+      this._render();
+    });
+    root.querySelector("#cat-edit-form")?.addEventListener("submit", (e) => this._handleSaveCatalogCard(e));
+    root.querySelector("#btn-del-cat-card")?.addEventListener("click", () => {
+      if (this._editingCatalog && window.confirm(`Удалить карточку «${this._editingCatalog.display_name}»?`)) {
+        this._handleDeleteCatalogCard(this._editingCatalog.id);
+      }
+    });
+    root.querySelector("#merge-modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "merge-modal-backdrop") {
+        this._mergingCatalog = null;
+        this._render();
+      }
+    });
+    root.querySelector("#merge-modal-close")?.addEventListener("click", () => {
+      this._mergingCatalog = null;
+      this._render();
+    });
+    root.querySelector("#merge-cat-form")?.addEventListener("submit", (e) => this._handleMergeCatalog(e));
+
+    root.querySelectorAll("[data-days]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._historyDays = Number(el.dataset.days);
+        this._loadHistory(false);
+      });
+    });
+
+    root.querySelector("#btn-export-csv")?.addEventListener("click", () => this._handleExportCsv());
+
+    root.querySelectorAll("[data-hist-price-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = Number(el.dataset.histPriceId);
+        const entry = (this._history?.entries || []).find((e) => e.id === id);
+        if (entry) {
+          this._editingHistoryEntry = { ...entry };
+          this._render();
+        }
+      });
+    });
+
+    root.querySelectorAll("[data-hist-del-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = Number(el.dataset.histDelId);
+        if (window.confirm("Удалить запись из истории покупок?")) {
+          this._handleDeleteHistory(id);
+        }
+      });
+    });
+
+    root.querySelector("#hist-modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "hist-modal-backdrop") {
+        this._editingHistoryEntry = null;
+        this._render();
+      }
+    });
+    root.querySelector("#hist-modal-close")?.addEventListener("click", () => {
+      this._editingHistoryEntry = null;
+      this._render();
+    });
+    root.querySelector("#hist-price-form")?.addEventListener("submit", (e) => this._handleSaveHistoryPrice(e));
+
+    root.querySelector("#buy-modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "buy-modal-backdrop") {
+        this._buyingItem = null;
+        this._render();
+      }
+    });
+    root.querySelector("#buy-modal-close")?.addEventListener("click", () => {
+      this._buyingItem = null;
+      this._render();
+    });
+    root.querySelector("#buy-form")?.addEventListener("submit", (e) => this._handleConfirmBuy(e, false));
+    root.querySelector("#btn-buy-no-price")?.addEventListener("click", () => this._handleConfirmBuy(null, true));
+
+    root.querySelectorAll("[data-select-list]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._selectedListId = Number(el.dataset.selectList);
+        this._loadState(false);
+      });
+    });
+
+    root.querySelector("#btn-rename-list")?.addEventListener("click", () => this._handleRenameCurrentList());
+    root.querySelectorAll("[data-open-new-list]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._newListModal = true;
+        this._render();
+      });
+    });
+    root.querySelector("#new-list-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "new-list-backdrop") {
+        this._newListModal = false;
+        this._render();
+      }
+    });
+    root.querySelector("#new-list-close")?.addEventListener("click", () => {
+      this._newListModal = false;
+      this._render();
+    });
+    root.querySelector("#new-list-form")?.addEventListener("submit", (e) => this._handleCreateNewList(e));
+
+    root.querySelectorAll("[data-toggle-trip]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const tid = Number(el.dataset.toggleTrip);
+        if (this._expandedTrips.has(tid)) this._expandedTrips.delete(tid);
+        else this._expandedTrips.add(tid);
+        this._render();
+      });
+    });
+    root.querySelector("#btn-clear-checked")?.addEventListener("click", () => this._handleClearChecked());
+    root.querySelector("#toggle-checked")?.addEventListener("click", () => {
+      this._showChecked = !this._showChecked;
+      this._render();
+    });
+
+    root.querySelectorAll("[data-catalog-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const cid = Number(el.dataset.catalogId);
+        const entry = (this._state?.frequent || []).find((f) => f.id === cid);
+        if (entry) this._handleAddFromCatalog(entry);
+      });
+    });
+
+    root.querySelectorAll("[data-toggle-id]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = Number(el.dataset.toggleId);
+        const item = (this._state?.items || []).find((i) => i.id === id);
+        if (item) this._handleToggle(item);
+      });
+    });
+
+    root.querySelectorAll("[data-dec-id]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = Number(el.dataset.decId);
+        const item = (this._state?.items || []).find((i) => i.id === id);
+        if (item) this._handleStepQty(item, -1);
+      });
+    });
+
+    root.querySelectorAll("[data-inc-id]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = Number(el.dataset.incId);
+        const item = (this._state?.items || []).find((i) => i.id === id);
+        if (item) this._handleStepQty(item, +1);
+      });
+    });
+
+    root.querySelectorAll("[data-edit-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const id = Number(el.dataset.editId);
+        const item = (this._state?.items || []).find((i) => i.id === id);
+        if (item) {
+          this._editingItem = { ...item };
+          this._render();
+        }
+      });
+    });
+
+    root.querySelector("#modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "modal-backdrop") {
+        this._editingItem = null;
+        this._render();
+      }
+    });
+
+    root.querySelector("#modal-close")?.addEventListener("click", () => {
+      this._editingItem = null;
+      this._render();
+    });
+
+    root.querySelector("#edit-form")?.addEventListener("submit", (e) => this._handleSaveEdit(e));
+
+    root.querySelector("#btn-delete-item")?.addEventListener("click", () => {
+      if (this._editingItem) this._handleDeleteItem(this._editingItem.id);
+    });
+
+    root.querySelectorAll("[data-unit-chip]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const sel = root.querySelector('#edit-form [name="unit"]');
+        if (sel) sel.value = el.dataset.unitChip;
+        root.querySelectorAll("[data-unit-chip]").forEach((c) => c.classList.remove("active"));
+        el.classList.add("active");
+      });
+    });
+  }
+
+  _bindSuggestionClicks() {
+    const root = this.shadowRoot;
+    if (!root) return;
+    root.querySelectorAll("[data-suggest-id]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const cid = Number(el.dataset.suggestId);
+        const entry = (this._state?.catalog || []).find((c) => c.id === cid);
+        if (entry) {
+          this._quickText = "";
+          this._handleAddFromCatalog(entry);
+        }
+      });
+    });
+  }
+
+  _renderSuggestionsOnly() {
+    const box = this.shadowRoot?.querySelector("#quick-suggestions");
+    if (!box) return;
+    const sugs = this._getQuickSuggestions(this._quickText);
+    const categories = this._state?.categories || [];
+    const cur = this._state?.currency || "₸";
+    if (!sugs.length) {
+      box.innerHTML = "";
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "flex";
+    box.innerHTML = sugs
+      .map((c) => {
+        const cat = categories.find((x) => x.id === c.category);
+        return `<button type="button" class="suggest-item" data-suggest-id="${c.id}">
+          <span>${escapeHtml(cat?.emoji || "📦")} <b>${escapeHtml(c.display_name)}</b> <span class="who-tag">· ${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)}</span></span>
+          <span class="who-tag">${c.last_price ? escapeHtml(formatMoney(c.last_price, cur)) : "карточка"}</span>
+        </button>`;
+      })
+      .join("");
+    this._bindSuggestionClicks();
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+
+    const title = this._config.title || "Купить пожрать";
+    const items = this._state?.items || [];
+    const categories = this._state?.categories || [];
+    const units = this._state?.units || ["шт", "кг", "г", "л", "мл", "уп", "пач", "бут", "бан", "бух", "пуч"];
+    const frequent = this._state?.frequent || [];
+
+    const unchecked = items.filter((i) => !i.checked);
+    const checked = items.filter((i) => i.checked);
+    const currentList = this._state?.current_list || null;
+    const activeLists = this._state?.active_lists || [];
+    const currency = this._history?.currency || this._state?.currency || "₸";
+
+    const listBarHtml = currentList
+      ? `<div class="list-bar">
+          <div class="list-bar-left">
+            ${
+              activeLists.length > 1
+                ? activeLists
+                    .map(
+                      (l) =>
+                        `<button class="list-pill ${l.id === currentList.id ? "active" : ""}" data-select-list="${l.id}">📋 ${escapeHtml(l.title)} (${l.unchecked_count})</button>`
+                    )
+                    .join("")
+                : `<span class="list-current-name">📋 ${escapeHtml(currentList.title)}</span>`
+            }
+            <button id="btn-rename-list" class="icon-mini" title="Переименовать список">✏️</button>
+          </div>
+          <button class="btn-new-list" data-open-new-list="1">➕ Новый список</button>
+        </div>`
+      : "";
+
+    const allDoneBannerHtml =
+      unchecked.length === 0 && checked.length > 0
+        ? `<div class="done-banner">
+            <div>
+              <b>🎉 Поход завершён!</b>
+              ${currentList?.total_spent > 0 ? ` Итого: <b>${escapeHtml(formatMoney(currentList.total_spent, currency))}</b>.` : ""}
+              <div class="done-sub">При следующем добавлении товара (через Алису или тут) автоматически откроется чистый новый список, а этот уйдёт в архив чеков.</div>
+            </div>
+            <button class="btn-primary" data-open-new-list="1">➕ Новый список</button>
+          </div>`
+        : "";
+
+    const grouped = [];
+    for (const cat of categories) {
+      const catItems = unchecked.filter((i) => i.category === cat.id);
+      if (catItems.length > 0) {
+        grouped.push({ cat, items: catItems });
+      }
+    }
+
+    const activeHtml = grouped.length
+      ? grouped
+          .map(
+            ({ cat, items: catItems }) => `
+        <section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">${escapeHtml(cat.emoji)} ${escapeHtml(cat.name)}</span>
+            <span class="cat-badge">${catItems.length}</span>
+          </div>
+          <div class="item-list">
+            ${catItems
+              .map(
+                (it) => `
+              <div class="item-row">
+                <button class="check-btn" data-toggle-id="${it.id}" title="Отметить купленным" aria-label="Куплено">
+                  <span class="check-circle"></span>
+                </button>
+                <div class="item-main" data-edit-id="${it.id}">
+                  <div class="item-name">${escapeHtml(it.name)}</div>
+                  <div class="item-meta">
+                    ${it.note ? `<span class="note-pill">${escapeHtml(it.note)}</span>` : ""}
+                    <span class="who-tag">${it.source === "alice" ? "🎙️" : "👤"} ${escapeHtml(it.added_by)}</span>
+                  </div>
+                </div>
+                <div class="stepper">
+                  <button class="step-btn" data-dec-id="${it.id}" aria-label="Уменьшить">−</button>
+                  <button class="qty-pill" data-edit-id="${it.id}" title="Нажмите для правки деталей">
+                    ${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}
+                  </button>
+                  <button class="step-btn" data-inc-id="${it.id}" aria-label="Увеличить">+</button>
+                </div>
+              </div>
+            `
+              )
+              .join("")}
+          </div>
+        </section>
+      `
+          )
+          .join("")
+      : (checked.length > 0
+          ? ""
+          : `<div class="empty-state">
+              <div class="empty-icon">🛒</div>
+              <div class="empty-title">Список пуст — готов к покупкам!</div>
+              <div class="empty-sub">Скажите: «Алиса, попроси ${escapeHtml(this._state?.skill_name || title)} добавить хлеб и два литра молока»</div>
+            </div>`);
+
+    const frequentHtml = frequent.length
+      ? `<section class="frequent-bar">
+          <div class="section-label">⚡ Часто берём (в 1 тап)</div>
+          <div class="chips">
+            ${frequent
+              .map((f) => {
+                const cat = categories.find((c) => c.id === f.category);
+                return `<button class="chip" data-catalog-id="${f.id}">
+                  <span>+ ${escapeHtml(cat?.emoji || "")} ${escapeHtml(f.display_name)}</span>
+                  <span class="chip-qty">${escapeHtml(formatQtyNum(f.default_qty))} ${escapeHtml(f.default_unit)}</span>
+                </button>`;
+              })
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+    const checkedHtml = checked.length
+      ? `<section class="checked-section">
+          <div class="checked-header">
+            <button id="toggle-checked" class="checked-toggle">
+              ${this._showChecked ? "▾" : "▸"} ✅ Куплено (${checked.length})
+            </button>
+            <button id="btn-clear-checked" class="btn-danger-ghost">🧹 Очистить купленное</button>
+          </div>
+          ${
+            this._showChecked
+              ? `<div class="item-list checked-list">
+                ${checked
+                  .map(
+                    (it) => `
+                  <div class="item-row is-checked">
+                    <button class="check-btn" data-toggle-id="${it.id}" title="Вернуть в список">
+                      <span class="check-circle checked">✓</span>
+                    </button>
+                    <div class="item-main" data-edit-id="${it.id}">
+                      <div class="item-name">${escapeHtml(it.name)}</div>
+                      ${it.note ? `<div class="item-meta"><span class="note-pill">${escapeHtml(it.note)}</span></div>` : ""}
+                    </div>
+                    <div class="qty-readonly">
+                      ${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}
+                      ${it.price !== null && it.price !== undefined ? `<span class="bought-price-tag">${escapeHtml(formatMoney(it.price, this._state?.currency || "₸"))}</span>` : ""}
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>`
+              : ""
+          }
+        </section>`
+      : "";
+
+    let menuHtml = "";
+    if (this._activeTab === "menu") {
+      const subTabs = [
+        { id: "recipe", label: "📖 Рецепт" },
+        { id: "holiday", label: "🎄 Новый год" },
+        { id: "favorites", label: `⭐ Избранное (${this._favorites.length})` },
+        { id: "nutrition", label: "🔥 КБЖУ" },
+      ];
+      const subBar = `
+        <div class="period-pills" style="margin-bottom:12px">
+          ${subTabs
+            .map(
+              (s) =>
+                `<button class="period-pill ${this._menuSubTab === s.id ? "active" : ""}" data-menu-sub="${s.id}">${s.label}</button>`
+            )
+            .join("")}
+        </div>
+      `;
+
+      if (this._menuSubTab === "recipe") {
+        const r = this._generatedRecipe;
+        const rCard = r
+          ? `<section class="cat-group">
+              <div class="cat-header">
+                <span class="cat-title">🍽️ ${escapeHtml(r.title)}</span>
+                <span class="cat-badge">⏱ ${r.prep_minutes} мин · ${r.servings} порц.</span>
+              </div>
+              <div class="menu-body">
+                <div class="menu-desc">${escapeHtml(r.description)}</div>
+                <div class="macro-row">
+                  <span class="macro-pill">🔥 ${r.kcal_per_serving} ккал/порц. (${r.kcal_per_100g} / 100г)</span>
+                  <span class="macro-pill">Б ${r.protein_g} · Ж ${r.fat_g} · У ${r.carbs_g}</span>
+                  ${r.estimated_cost ? `<span class="macro-pill">💰 ~${escapeHtml(formatMoney(r.estimated_cost, currency))}</span>` : ""}
+                </div>
+                <div class="section-label" style="margin-top:10px">Ингредиенты (снимите то, что уже есть дома):</div>
+                <div class="ing-list">
+                  ${(r.ingredients || [])
+                    .map(
+                      (ing, idx) => `
+                    <label class="ing-row">
+                      <input type="checkbox" data-rec-ing="${idx}" ${this._recipeIngSelected[idx] ? "checked" : ""} />
+                      <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(ing.quantity))} ${escapeHtml(ing.unit)}${ing.note ? ` <span class="who-tag">(${escapeHtml(ing.note)})</span>` : ""}</span>
+                    </label>
+                  `
+                    )
+                    .join("")}
+                </div>
+                <div class="menu-actions">
+                  <button id="btn-save-recipe" class="btn-ghost" type="button">⭐ В избранное</button>
+                  <button id="btn-add-rec-ings" class="btn-primary" type="button">🛒 В список покупок</button>
+                </div>
+                <details class="steps-box">
+                  <summary>👨‍🍳 Пошаговый рецепт (${(r.steps || []).length} шагов)</summary>
+                  <ol class="steps-list">
+                    ${(r.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+                  </ol>
+                </details>
+              </div>
+            </section>`
+          : "";
+
+        menuHtml = `
+          ${subBar}
+          <form id="recipe-gen-form" class="quick-card">
+            <div class="quick-row">
+              <input id="recipe-query-input" type="text" placeholder="Блюдо: Оливье, Плов, Том Ям, ужин из курицы..." value="${escapeHtml(this._recipeQuery)}" />
+              <select id="recipe-servings-select" class="compact-select">
+                ${[2, 4, 6, 8, 10]
+                  .map((n) => `<option value="${n}" ${this._recipeServings === n ? "selected" : ""}>${n} порц.</option>`)
+                  .join("")}
+              </select>
+              <button type="submit" class="btn-primary" ${this._recipeLoading ? "disabled" : ""}>
+                ${this._recipeLoading ? "⏳..." : "✨ Найти"}
+              </button>
+            </div>
+            <div class="voice-hint">ИИ соберёт точные веса продуктов, ккал/БЖУ и перенесёт в ваш список в 1 клик.</div>
+          </form>
+          ${rCard}
+        `;
+      } else if (this._menuSubTab === "holiday") {
+        const m = this._holidayMenu;
+        const styles = [
+          "Классический праздничный стол",
+          "Лёгкий стол без тяжёлого майонеза",
+          "Мясной / Шашлык и закуски",
+          "Быстрый стол за 2 часа",
+          "Семейный стол с детьми",
+        ];
+        const mCard = m
+          ? `<section class="cat-group">
+              <div class="cat-header">
+                <span class="cat-title">🎄 ${escapeHtml(m.title)}</span>
+                <span class="cat-badge">~${escapeHtml(formatMoney(m.estimated_total, currency))}</span>
+              </div>
+              <div class="menu-body">
+                <div class="menu-desc">${escapeHtml(m.summary)}</div>
+                <div class="section-label" style="margin-top:8px">Блюда на столе (${(m.dishes || []).length}):</div>
+                ${(m.dishes || [])
+                  .map(
+                    (d) => `
+                  <details class="dish-card">
+                    <summary>
+                      <span><b>${escapeHtml(d.course)}:</b> ${escapeHtml(d.title)}</span>
+                      <span class="who-tag">⏱ ${d.prep_minutes} мин · 🔥 ${d.kcal_per_serving} ккал</span>
+                    </summary>
+                    <div class="dish-inner">
+                      <div class="menu-desc">${escapeHtml(d.description)}</div>
+                      <ol class="steps-list">
+                        ${(d.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+                      </ol>
+                    </div>
+                  </details>
+                `
+                  )
+                  .join("")}
+                <div class="section-label" style="margin-top:12px">Сводный список продуктов (суммировано по всем блюдам):</div>
+                <div class="ing-list">
+                  ${(m.consolidated_ingredients || [])
+                    .map(
+                      (ing, idx) => `
+                    <label class="ing-row">
+                      <input type="checkbox" data-hol-ing="${idx}" ${this._holidayIngSelected[idx] ? "checked" : ""} />
+                      <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(ing.quantity))} ${escapeHtml(ing.unit)}${ing.note ? ` <span class="who-tag">(${escapeHtml(ing.note)})</span>` : ""}</span>
+                    </label>
+                  `
+                    )
+                    .join("")}
+                </div>
+                <div class="menu-actions">
+                  <button id="btn-hol-cur-list" class="btn-ghost" type="button">➕ В текущий список</button>
+                  <button id="btn-hol-new-list" class="btn-primary" type="button">🎄 Отдельный список «Новый год»</button>
+                </div>
+              </div>
+            </section>`
+          : "";
+
+        menuHtml = `
+          ${subBar}
+          <form id="holiday-gen-form" class="quick-card">
+            <div class="row-2" style="margin-bottom:8px">
+              <label class="field">
+                <span>Сколько гостей</span>
+                <select id="hol-guests-select">
+                  ${[2, 4, 6, 8, 10, 12, 16]
+                    .map((n) => `<option value="${n}" ${this._holidayGuests === n ? "selected" : ""}>${n} чел.</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span>Стиль стола</span>
+                <select id="hol-style-select">
+                  ${styles
+                    .map((s) => `<option value="${escapeHtml(s)}" ${this._holidayStyle === s ? "selected" : ""}>${escapeHtml(s)}</option>`)
+                    .join("")}
+                </select>
+              </label>
+            </div>
+            <div class="quick-row">
+              <input id="hol-wishes-input" type="text" placeholder="Пожелания: без рыбы, с красной икрой, любим манты..." value="${escapeHtml(this._holidayWishes)}" />
+              <button type="submit" class="btn-primary" ${this._holidayLoading ? "disabled" : ""}>
+                ${this._holidayLoading ? "⏳ Готовлю..." : "🎄 Собрать меню"}
+              </button>
+            </div>
+          </form>
+          ${mCard}
+        `;
+      } else if (this._menuSubTab === "favorites") {
+        if (this._activeFavRecipe) {
+          const r = this._activeFavRecipe;
+          const scale = this._favScaleServings / (r.servings || 4);
+          menuHtml = `
+            ${subBar}
+            <section class="cat-group">
+              <div class="cat-header">
+                <span class="cat-title">⭐ ${escapeHtml(r.title)}</span>
+                <button id="btn-fav-back" class="btn-ghost" type="button">← Назад</button>
+              </div>
+              <div class="menu-body">
+                <div class="menu-desc">${escapeHtml(r.description)}</div>
+                <div class="row-2" style="margin-bottom:8px;align-items:center">
+                  <div class="macro-pill">🔥 ${r.kcal_per_serving || "—"} ккал/порц.</div>
+                  <label class="field">
+                    <span>Пересчитать порции</span>
+                    <select id="fav-scale-select">
+                      ${[2, 4, 6, 8, 10, 12]
+                        .map((n) => `<option value="${n}" ${this._favScaleServings === n ? "selected" : ""}>${n} порц.</option>`)
+                        .join("")}
+                    </select>
+                  </label>
+                </div>
+                <div class="ing-list">
+                  ${(r.ingredients || [])
+                    .map((ing, idx) => {
+                      const scaledQty = Math.round(Number(ing.quantity) * scale * 100) / 100;
+                      return `<label class="ing-row">
+                        <input type="checkbox" data-fav-ing="${idx}" ${this._favIngSelected[idx] ? "checked" : ""} />
+                        <span><b>${escapeHtml(ing.name)}</b> — ${escapeHtml(formatQtyNum(scaledQty))} ${escapeHtml(ing.unit)}</span>
+                      </label>`;
+                    })
+                    .join("")}
+                </div>
+                <div class="menu-actions">
+                  <span></span>
+                  <button id="btn-add-fav-ings" class="btn-primary" type="button">🛒 В список покупок</button>
+                </div>
+                <details class="steps-box">
+                  <summary>👨‍🍳 Пошаговый рецепт</summary>
+                  <ol class="steps-list">
+                    ${(r.steps || []).map((st) => `<li>${escapeHtml(st)}</li>`).join("")}
+                  </ol>
+                </details>
+              </div>
+            </section>
+          `;
+        } else {
+          menuHtml = `
+            ${subBar}
+            ${
+              this._favorites.length
+                ? `<section class="cat-group">
+                    <div class="item-list">
+                      ${this._favorites
+                        .map(
+                          (f) => `
+                        <div class="item-row" data-open-fav="${f.id}" style="cursor:pointer">
+                          <div class="item-main">
+                            <div class="item-name">⭐ ${escapeHtml(f.title)}</div>
+                            <div class="item-meta">
+                              <span class="note-pill">${f.servings} порц. · ⏱ ${f.prep_minutes} мин</span>
+                              ${f.kcal_per_serving ? `<span class="who-tag">🔥 ${f.kcal_per_serving} ккал</span>` : ""}
+                            </div>
+                          </div>
+                          <button class="del-mini" data-del-fav="${f.id}" title="Удалить">×</button>
+                        </div>
+                      `
+                        )
+                        .join("")}
+                    </div>
+                  </section>`
+                : `<div class="empty-state">
+                    <div class="empty-icon">⭐</div>
+                    <div class="empty-title">Избранных рецептов пока нет</div>
+                    <div class="empty-sub">Подберите блюдо на вкладке «📖 Рецепт» и нажмите «⭐ В избранное».</div>
+                  </div>`
+            }
+          `;
+        }
+      } else {
+        const n = this._nutritionResult;
+        menuHtml = `
+          ${subBar}
+          <form id="nutr-form" class="quick-card">
+            <div class="quick-row">
+              <input id="nutr-input" type="text" placeholder="Продукт или блюдо: прошутто, оливье, банан..." value="${escapeHtml(this._nutritionQuery)}" />
+              <button type="submit" class="btn-primary" ${this._nutritionLoading ? "disabled" : ""}>
+                ${this._nutritionLoading ? "⏳..." : "🔥 Узнать"}
+              </button>
+            </div>
+            <div class="voice-hint">🎙️ Можно и голосом: «Алиса, спроси у Купить пожрать сколько калорий в прошутто»</div>
+          </form>
+          ${
+            n
+              ? `<section class="cat-group">
+                  <div class="cat-header">
+                    <span class="cat-title">🔥 ${escapeHtml(n.product)} (на 100 г)</span>
+                    ${n.cached ? `<span class="cat-badge">⚡ из кеша</span>` : ""}
+                  </div>
+                  <div class="kpi-grid" style="padding:12px">
+                    <div class="kpi-card accent"><div class="kpi-val">${n.kcal_100g}</div><div class="kpi-lbl">ккал</div></div>
+                    <div class="kpi-card"><div class="kpi-val">${n.protein_100g} г</div><div class="kpi-lbl">Белки</div></div>
+                    <div class="kpi-card"><div class="kpi-val">${n.fat_100g} / ${n.carbs_100g} г</div><div class="kpi-lbl">Жиры / Угл.</div></div>
+                  </div>
+                  ${n.note ? `<div class="voice-hint" style="padding:0 14px 12px">${escapeHtml(n.note)}</div>` : ""}
+                </section>`
+              : ""
+          }
+        `;
+      }
+    }
+
+    const receiptModalHtml =
+      this._receiptScanning || this._receiptResult
+        ? `<div id="receipt-modal-backdrop" class="modal-backdrop">
+            <div class="modal" style="max-width:540px;max-height:88vh;display:flex;flex-direction:column">
+              <div class="modal-header">
+                <span>📸 ${this._receiptScanning ? "Распознаю чек..." : `Чек: ${escapeHtml(this._receiptResult.store)}`}</span>
+                ${!this._receiptScanning ? `<button id="receipt-modal-close" class="icon-btn" type="button">✕</button>` : ""}
+              </div>
+              <div class="modal-body" style="overflow-y:auto">
+                ${
+                  this._receiptScanning
+                    ? `<div class="empty-state" style="border:none;padding:24px 8px">
+                        <div class="empty-icon">🧾</div>
+                        <div class="empty-title">Gemini читает позиции и цены с чека...</div>
+                        <div class="empty-sub">Обычно занимает 4–8 секунд</div>
+                      </div>`
+                    : `
+                      <div class="macro-row">
+                        <span class="macro-pill">🏪 ${escapeHtml(this._receiptResult.store)}</span>
+                        <span class="macro-pill">💰 Итого: ${escapeHtml(formatMoney(this._receiptResult.receipt_total, currency))}</span>
+                        <span class="macro-pill">📦 Позиций: ${(this._receiptResult.items || []).length}</span>
+                      </div>
+                      <div class="ing-list">
+                        ${(this._receiptResult.items || [])
+                          .map(
+                            (it, idx) => `
+                          <div class="rcpt-row">
+                            <input type="checkbox" data-rcpt-chk="${idx}" ${it.include ? "checked" : ""} />
+                            <div class="rcpt-main">
+                              <div class="rcpt-name">${escapeHtml(it.clean_name)} <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span></div>
+                              ${
+                                it.matched_item_name
+                                  ? `<div class="rcpt-match">🔗 Совпало со списком: ${escapeHtml(it.matched_item_name)}</div>`
+                                  : `<div class="who-tag">➕ Новая позиция в чек/историю</div>`
+                              }
+                            </div>
+                            <input class="rcpt-price" type="text" inputmode="decimal" data-rcpt-price="${idx}" value="${escapeHtml(it.price ?? "")}" />
+                          </div>
+                        `
+                          )
+                          .join("")}
+                      </div>
+                      <div class="modal-actions">
+                        <span class="who-tag">Цены попадут в историю и аналитику</span>
+                        <button id="btn-apply-receipt" class="btn-primary" type="button" ${this._receiptApplying ? "disabled" : ""}>
+                          ${this._receiptApplying ? "Сохраняю..." : "✅ Применить чек"}
+                        </button>
+                      </div>
+                    `
+                }
+              </div>
+            </div>
+          </div>`
+        : "";
+
+    let historyHtml = "";
+    if (this._activeTab === "history") {
+      const h = this._history;
+      const cats = h?.categories || categories;
+      const allCatalog = this._state?.catalog || [];
+      const histSubBar = `
+        <div class="period-pills" style="margin-bottom:12px">
+          <button class="period-pill ${this._historySubTab === "analytics" ? "active" : ""}" data-hist-sub="analytics">📈 Расходы и чеки</button>
+          <button class="period-pill ${this._historySubTab === "catalog" ? "active" : ""}" data-hist-sub="catalog">📦 Карточки продуктов (${allCatalog.length})</button>
+        </div>
+      `;
+
+      if (this._historySubTab === "catalog") {
+        const q = (this._catalogSearch || "").trim().toLowerCase().replace(/ё/g, "е");
+        const filtered = q
+          ? allCatalog.filter(
+              (c) =>
+                (c.normalized_name || "").includes(q) ||
+                (c.aliases || []).some((a) => String(a).toLowerCase().replace(/ё/g, "е").includes(q))
+            )
+          : allCatalog;
+        historyHtml = `
+          ${histSubBar}
+          <div class="quick-card">
+            <div class="quick-row">
+              <input id="cat-search-input" type="text" placeholder="Поиск по карточкам и синонимам (например: соль, паршута)..." value="${escapeHtml(this._catalogSearch)}" autocomplete="off" />
+            </div>
+            <div class="voice-hint">💡 Единый справочник: опечатки (вроде «сол» → «Соль») и синонимы автоматически склеиваются в одну карточку.</div>
+          </div>
+          ${
+            filtered.length
+              ? `<section class="cat-group">
+                  <div class="item-list">
+                    ${filtered
+                      .map((c) => {
+                        const meta = cats.find((x) => x.id === c.category) || { emoji: "📦", name: c.category };
+                        return `
+                          <div class="item-row">
+                            <div class="item-main" data-edit-cat="${c.id}">
+                              <div class="item-name">
+                                ${escapeHtml(meta.emoji)} ${escapeHtml(c.display_name)}
+                                ${c.is_packaged ? `<span class="who-tag">📦</span>` : ""}
+                              </div>
+                              <div class="item-meta">
+                                <span class="note-pill">${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)}</span>
+                                ${c.last_price ? `<span class="who-tag">💰 ${escapeHtml(formatMoney(c.last_price, currency))}</span>` : ""}
+                                ${c.kcal_100g ? `<span class="who-tag">🔥 ${c.kcal_100g} ккал</span>` : ""}
+                                ${(c.aliases || []).length ? `<span class="who-tag">≈ ${escapeHtml(c.aliases.join(", "))}</span>` : ""}
+                              </div>
+                            </div>
+                            <button class="btn-ghost" data-merge-cat="${c.id}" title="Объединить дубликат с другой карточкой">🔗</button>
+                            <button class="btn-ghost" data-edit-cat="${c.id}" title="Редактировать карточку">✏️</button>
+                          </div>
+                        `;
+                      })
+                      .join("")}
+                  </div>
+                </section>`
+              : `<div class="empty-state"><div class="empty-title">Карточек не найдено</div></div>`
+          }
+        `;
+      } else {
+      const periods = [
+        { days: 7, label: "7 дней" },
+        { days: 30, label: "30 дней" },
+        { days: 90, label: "90 дней" },
+        { days: 0, label: "Всё время" },
+      ];
+      const periodBar = `
+        ${histSubBar}
+        <div class="period-bar">
+          <div class="period-pills">
+            ${periods
+              .map(
+                (p) =>
+                  `<button class="period-pill ${this._historyDays === p.days ? "active" : ""}" data-days="${p.days}">${p.label}</button>`
+              )
+              .join("")}
+          </div>
+          <button id="btn-export-csv" class="btn-ghost">📥 CSV</button>
+        </div>
+      `;
+
+      if (this._historyLoading && !h) {
+        historyHtml = `${periodBar}<div class="empty-state"><div class="empty-title">⏳ Загружаю историю...</div></div>`;
+      } else if (!h || h.total_purchases === 0) {
+        historyHtml = `${periodBar}<div class="empty-state">
+          <div class="empty-icon">📊</div>
+          <div class="empty-title">История пока пуста</div>
+          <div class="empty-sub">Отмечайте купленные товары в Telegram или на вкладке «Список» — они автоматически попадут сюда для аналитики!</div>
+        </div>`;
+      } else {
+        const kpiHtml = `
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-val">${h.total_purchases}</div>
+              <div class="kpi-lbl">Куплено позиций</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-val">${h.unique_products}</div>
+              <div class="kpi-lbl">Разных товаров</div>
+            </div>
+            <div class="kpi-card accent">
+              <div class="kpi-val">${h.total_spent > 0 ? escapeHtml(formatMoney(h.total_spent, currency)) : "—"}</div>
+              <div class="kpi-lbl">Расходы (${h.priced_count} с ценой)</div>
+            </div>
+          </div>
+        `;
+
+        const maxCatMetric = Math.max(
+          1,
+          ...(h.by_category || []).map((c) => (h.total_spent > 0 ? c.spent : c.count))
+        );
+        const catBarsHtml = (h.by_category || []).length
+          ? `<section class="cat-group">
+              <div class="cat-header">
+                <span class="cat-title">🏷️ По отделам</span>
+                <span class="cat-badge">${h.by_category.length}</span>
+              </div>
+              <div class="stats-body">
+                ${h.by_category
+                  .map((c) => {
+                    const meta = cats.find((x) => x.id === c.category) || { emoji: "📦", name: c.category };
+                    const metric = h.total_spent > 0 ? c.spent : c.count;
+                    const pct = Math.max(4, Math.round((metric / maxCatMetric) * 100));
+                    return `
+                      <div class="bar-row">
+                        <div class="bar-top">
+                          <span>${escapeHtml(meta.emoji)} ${escapeHtml(meta.name)}</span>
+                          <span class="bar-nums">
+                            ${c.spent > 0 ? `<b>${escapeHtml(formatMoney(c.spent, currency))}</b> · ` : ""}${c.count} шт.
+                          </span>
+                        </div>
+                        <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : "";
+
+        const topHtml = (h.top_items || []).length
+          ? `<section class="cat-group">
+              <div class="cat-header">
+                <span class="cat-title">🏆 Топ покупок</span>
+                <span class="cat-badge">ТОП-${h.top_items.length}</span>
+              </div>
+              <div class="item-list">
+                ${h.top_items
+                  .map((t, idx) => {
+                    const meta = cats.find((x) => x.id === t.category) || { emoji: "📦" };
+                    return `
+                      <div class="item-row">
+                        <span class="rank-num">${idx + 1}</span>
+                        <div class="item-main">
+                          <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(t.name)}</div>
+                          <div class="item-meta">
+                            <span class="note-pill">${escapeHtml(t.total_qty_text)}</span>
+                            <span class="who-tag">брали ${t.times} раз</span>
+                          </div>
+                        </div>
+                        ${t.spent > 0 ? `<div class="spent-pill">${escapeHtml(formatMoney(t.spent, currency))}</div>` : ""}
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : "";
+
+        // Группировка ленты по дням
+        const byDay = [];
+        const dayMap = new Map();
+        for (const e of h.entries || []) {
+          const dayLbl = formatLocalDay(e.bought_at);
+          if (!dayMap.has(dayLbl)) {
+            const arr = [];
+            dayMap.set(dayLbl, arr);
+            byDay.push([dayLbl, arr]);
+          }
+          dayMap.get(dayLbl).push(e);
+        }
+
+        const feedHtml = byDay
+          .map(([dayLbl, list]) => {
+            const daySum = list.reduce((acc, e) => acc + (Number(e.price) || 0), 0);
+            return `
+              <section class="cat-group">
+                <div class="cat-header">
+                  <span class="cat-title">📅 ${escapeHtml(dayLbl)}</span>
+                  <span class="cat-badge">${daySum > 0 ? `${escapeHtml(formatMoney(daySum, currency))} · ` : ""}${list.length}</span>
+                </div>
+                <div class="item-list">
+                  ${list
+                    .map((e) => {
+                      const meta = cats.find((x) => x.id === e.category) || { emoji: "📦" };
+                      const srcIcon = e.source === "telegram" ? "✈️ TG" : e.source === "alice" ? "🎙️ Алиса" : "🏠 HA";
+                      return `
+                        <div class="item-row">
+                          <div class="item-main">
+                            <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(e.name)} <span class="hist-qty">${escapeHtml(formatQtyNum(e.quantity))} ${escapeHtml(e.unit)}</span></div>
+                            <div class="item-meta">
+                              ${e.note ? `<span class="note-pill">${escapeHtml(e.note)}</span>` : ""}
+                              <span class="who-tag">${escapeHtml(formatLocalTime(e.bought_at))} · ${srcIcon}</span>
+                            </div>
+                          </div>
+                          <button class="price-btn ${e.price !== null ? "has-price" : ""}" data-hist-price-id="${e.id}" title="Указать или изменить цену">
+                            ${e.price !== null ? escapeHtml(formatMoney(e.price, currency)) : `+ ${escapeHtml(currency)}`}
+                          </button>
+                          <button class="del-mini" data-hist-del-id="${e.id}" title="Удалить из истории">×</button>
+                        </div>
+                      `;
+                    })
+                    .join("")}
+                </div>
+              </section>
+            `;
+          })
+          .join("");
+
+        const tripsList = h.trips || [];
+        const tripsHtml = tripsList.length
+          ? `<section class="cat-group">
+              <div class="cat-header">
+                <span class="cat-title">🧾 Завершённые походы (чеки)</span>
+                <span class="cat-badge">${tripsList.length}</span>
+              </div>
+              <div class="item-list">
+                ${tripsList
+                  .map((tr) => {
+                    const expanded = this._expandedTrips.has(tr.id);
+                    return `
+                      <div class="trip-wrap">
+                        <button class="trip-row" data-toggle-trip="${tr.id}">
+                          <div class="trip-left">
+                            <span class="trip-arrow">${expanded ? "▾" : "▸"}</span>
+                            <div>
+                              <div class="item-name">🧾 ${escapeHtml(tr.title)}</div>
+                              <div class="who-tag">${escapeHtml(formatLocalDay(tr.completed_at || tr.created_at))} · куплено ${tr.checked_count} из ${tr.total_count}</div>
+                            </div>
+                          </div>
+                          <div class="spent-pill">${tr.total_spent > 0 ? escapeHtml(formatMoney(tr.total_spent, currency)) : "без цен"}</div>
+                        </button>
+                        ${
+                          expanded
+                            ? `<div class="trip-items">
+                              ${(tr.items || [])
+                                .map((ti) => {
+                                  const meta = cats.find((x) => x.id === ti.category) || { emoji: "📦" };
+                                  return `<div class="trip-item-line">
+                                    <span>${ti.checked ? "✅" : "⬜"} ${escapeHtml(meta.emoji)} ${escapeHtml(ti.name)} — ${escapeHtml(formatQtyNum(ti.quantity))} ${escapeHtml(ti.unit)}</span>
+                                    <span class="trip-item-price">${ti.price !== null && ti.price !== undefined ? escapeHtml(formatMoney(ti.price, currency)) : "—"}</span>
+                                  </div>`;
+                                })
+                                .join("")}
+                            </div>`
+                            : ""
+                        }
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>
+            </section>`
+          : "";
+
+        historyHtml = `${periodBar}${kpiHtml}${tripsHtml}${catBarsHtml}${topHtml}${feedHtml}`;
+      }
+      }
+    }
+
+    const catModalHtml = this._editingCatalog
+      ? `<div id="cat-modal-backdrop" class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-header">
+              <span>📦 Карточка продукта</span>
+              <button id="cat-modal-close" class="icon-btn" type="button">✕</button>
+            </div>
+            <form id="cat-edit-form" class="modal-body">
+              <label class="field">
+                <span>Каноническое название</span>
+                <input name="display_name" type="text" required value="${escapeHtml(this._editingCatalog.display_name)}" />
+              </label>
+              <div class="row-2">
+                <label class="field">
+                  <span>Привычное кол-во</span>
+                  <input name="default_qty" type="text" inputmode="decimal" required value="${escapeHtml(formatQtyNum(this._editingCatalog.default_qty))}" />
+                </label>
+                <label class="field">
+                  <span>Единица</span>
+                  <select name="default_unit">
+                    ${units
+                      .map((u) => `<option value="${escapeHtml(u)}" ${this._editingCatalog.default_unit === u ? "selected" : ""}>${escapeHtml(u)}</option>`)
+                      .join("")}
+                  </select>
+                </label>
+              </div>
+              <div class="row-2">
+                <label class="field">
+                  <span>Отдел магазина</span>
+                  <select name="category">
+                    ${categories
+                      .map((c) => `<option value="${escapeHtml(c.id)}" ${this._editingCatalog.category === c.id ? "selected" : ""}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`)
+                      .join("")}
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Последняя цена (${escapeHtml(currency)})</span>
+                  <input name="last_price" type="text" inputmode="decimal" placeholder="Пусто" value="${this._editingCatalog.last_price !== null && this._editingCatalog.last_price !== undefined ? escapeHtml(this._editingCatalog.last_price) : ""}" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Синонимы / варианты произношения (через запятую)</span>
+                <input name="aliases" type="text" placeholder="Например: паршута, картошка, сол" value="${escapeHtml((this._editingCatalog.aliases || []).join(", "))}" />
+              </label>
+              <label class="field">
+                <span>Заметка по умолчанию</span>
+                <input name="default_note" type="text" placeholder="Бренд, жирность..." value="${escapeHtml(this._editingCatalog.default_note || "")}" />
+              </label>
+              <label class="check-opt">
+                <input name="is_packaged" type="checkbox" ${this._editingCatalog.is_packaged ? "checked" : ""} />
+                <span>📦 Заводская упаковка / фасовка (для сравнения цен в аналитике)</span>
+              </label>
+              <div class="modal-actions">
+                <button id="btn-del-cat-card" type="button" class="btn-danger">🗑 Удалить</button>
+                <button type="submit" class="btn-primary">💾 Сохранить</button>
+              </div>
+            </form>
+          </div>
+        </div>`
+      : "";
+
+    const mergeModalHtml = this._mergingCatalog
+      ? `<div id="merge-modal-backdrop" class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-header">
+              <span>🔗 Объединить дубликат</span>
+              <button id="merge-modal-close" class="icon-btn" type="button">✕</button>
+            </div>
+            <form id="merge-cat-form" class="modal-body">
+              <div class="menu-desc">
+                Объединить карточку <b>«${escapeHtml(this._mergingCatalog.display_name)}»</b> в правильную карточку.
+                Вся история, списки и синонимы склеятся, а слово «${escapeHtml(this._mergingCatalog.display_name.toLowerCase())}» станет синонимом — в будущем опечатка сама исправится!
+              </div>
+              <label class="field">
+                <span>В какую карточку объединить:</span>
+                <select name="target_id" required>
+                  ${(this._state?.catalog || [])
+                    .filter((c) => c.id !== this._mergingCatalog.id)
+                    .map((c) => `<option value="${c.id}">${escapeHtml(c.display_name)} (${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)})</option>`)
+                    .join("")}
+                </select>
+              </label>
+              <div class="modal-actions">
+                <span></span>
+                <button type="submit" class="btn-primary">🔗 Объединить</button>
+              </div>
+            </form>
+          </div>
+        </div>`
+      : "";
+
+    const buyModalHtml = this._buyingItem
+      ? `<div id="buy-modal-backdrop" class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-header">
+              <span>💰 Куплено: ${escapeHtml(this._buyingItem.name)}</span>
+              <button id="buy-modal-close" class="icon-btn" type="button">✕</button>
+            </div>
+            <form id="buy-form" class="modal-body">
+              <div class="row-2">
+                <label class="field">
+                  <span>Цена (${escapeHtml(currency)})</span>
+                  <input
+                    name="price"
+                    type="text"
+                    inputmode="decimal"
+                    placeholder="Например: 1850"
+                    value="${this._buyingItem.last_price !== null && this._buyingItem.last_price !== undefined ? escapeHtml(this._buyingItem.last_price) : ""}"
+                  />
+                </label>
+                <label class="field">
+                  <span>Кол-во (${escapeHtml(this._buyingItem.unit)})</span>
+                  <input
+                    name="quantity"
+                    type="text"
+                    inputmode="decimal"
+                    value="${escapeHtml(formatQtyNum(this._buyingItem.quantity))}"
+                  />
+                </label>
+              </div>
+              ${
+                this._buyingItem.last_price !== null && this._buyingItem.last_price !== undefined
+                  ? `<div class="modal-hint">💡 Подставлена прошлая цена (${escapeHtml(formatMoney(this._buyingItem.last_price, currency))}) — можно сразу нажать «Куплено» или поправить.</div>`
+                  : `<div class="modal-hint">💡 Цена попадёт в аналитику расходов и запомнится на будущее.</div>`
+              }
+              <div class="modal-actions">
+                <button id="btn-buy-no-price" type="button" class="btn-ghost">⏭️ Без цены</button>
+                <button type="submit" class="btn-primary">✅ В купленное</button>
+              </div>
+            </form>
+          </div>
+        </div>`
+      : "";
+
+    const newListModalHtml = this._newListModal
+      ? `<div id="new-list-backdrop" class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-header">
+              <span>➕ Новый список покупок</span>
+              <button id="new-list-close" class="icon-btn" type="button">✕</button>
+            </div>
+            <form id="new-list-form" class="modal-body">
+              <label class="field">
+                <span>Название (можно оставить пустым — подставится дата)</span>
+                <input name="title" type="text" placeholder="Например: Magnum, Базар, Аптека..." />
+              </label>
+              <label class="check-opt">
+                <input name="close_previous" type="checkbox" checked />
+                <span>Завершить текущий список «${escapeHtml(currentList?.title || "")}» и убрать в архив чеков</span>
+              </label>
+              ${
+                unchecked.length > 0
+                  ? `<label class="check-opt">
+                      <input name="carry_over" type="checkbox" />
+                      <span>Перенести некупленные товары (${unchecked.length} шт.) в новый список</span>
+                    </label>`
+                  : ""
+              }
+              <div class="modal-hint">💡 В Telegram автоматически откроется новый чистый пост для этого списка.</div>
+              <div class="modal-actions">
+                <span></span>
+                <button type="submit" class="btn-primary">➕ Создать список</button>
+              </div>
+            </form>
+          </div>
+        </div>`
+      : "";
+
+    const histModalHtml = this._editingHistoryEntry
+      ? `<div id="hist-modal-backdrop" class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-header">
+              <span>💰 Цена: ${escapeHtml(this._editingHistoryEntry.name)}</span>
+              <button id="hist-modal-close" class="icon-btn" type="button">✕</button>
+            </div>
+            <form id="hist-price-form" class="modal-body">
+              <label class="field">
+                <span>Стоимость покупки (${escapeHtml(currency)})</span>
+                <input name="price" type="text" inputmode="decimal" placeholder="Например: 1850" value="${this._editingHistoryEntry.price !== null && this._editingHistoryEntry.price !== undefined ? escapeHtml(this._editingHistoryEntry.price) : ""}" autofocus />
+              </label>
+              <label class="field">
+                <span>Заметка (магазин, бренд)</span>
+                <input name="note" type="text" placeholder="Например: Magnum, акция" value="${escapeHtml(this._editingHistoryEntry.note || "")}" />
+              </label>
+              <div class="modal-hint">Оставьте цену пустой, чтобы очистить сумму.</div>
+              <div class="modal-actions">
+                <span></span>
+                <button type="submit" class="btn-primary">💾 Сохранить</button>
+              </div>
+            </form>
+          </div>
+        </div>`
+      : "";
+
+    const modalHtml = this._editingItem
+      ? `<div id="modal-backdrop" class="modal-backdrop">
+          <div class="modal">
+            <div class="modal-header">
+              <span>✏️ Редактировать позицию</span>
+              <button id="modal-close" class="icon-btn" type="button">✕</button>
+            </div>
+            <form id="edit-form" class="modal-body">
+              <label class="field">
+                <span>Название</span>
+                <input name="name" type="text" required value="${escapeHtml(this._editingItem.name)}" />
+              </label>
+              <div class="row-2">
+                <label class="field">
+                  <span>Количество / вес</span>
+                  <input name="quantity" type="text" inputmode="decimal" required value="${escapeHtml(formatQtyNum(this._editingItem.quantity))}" />
+                </label>
+                <label class="field">
+                  <span>Единица</span>
+                  <select name="unit">
+                    ${units
+                      .map(
+                        (u) =>
+                          `<option value="${escapeHtml(u)}" ${this._editingItem.unit === u ? "selected" : ""}>${escapeHtml(u)}</option>`
+                      )
+                      .join("")}
+                  </select>
+                </label>
+              </div>
+              <div class="unit-chips">
+                ${["шт", "кг", "г", "л", "мл", "уп", "пач", "бух", "пуч"]
+                  .map(
+                    (u) =>
+                      `<button type="button" class="unit-chip ${this._editingItem.unit === u ? "active" : ""}" data-unit-chip="${escapeHtml(u)}">${escapeHtml(u)}</button>`
+                  )
+                  .join("")}
+              </div>
+              <label class="field">
+                <span>Отдел магазина</span>
+                <select name="category">
+                  ${categories
+                    .map(
+                      (c) =>
+                        `<option value="${escapeHtml(c.id)}" ${this._editingItem.category === c.id ? "selected" : ""}>${escapeHtml(c.emoji)} ${escapeHtml(c.name)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span>Заметка (бренд, жирность, детали)</span>
+                <input name="note" type="text" placeholder="Например: 3.2%, Простоквашино, спелые..." value="${escapeHtml(this._editingItem.note || "")}" />
+              </label>
+              <div class="modal-hint">💡 Изменения запомнятся — в следующий раз Алиса подставит их сама.</div>
+              <div class="modal-actions">
+                <button id="btn-delete-item" type="button" class="btn-danger">🗑 Удалить</button>
+                <button type="submit" class="btn-primary">💾 Сохранить</button>
+              </div>
+            </form>
+          </div>
+        </div>`
+      : "";
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+          font-family: var(--paper-font-body1_-_font-family, system-ui, -apple-system, sans-serif);
+          color: var(--primary-text-color, #212121);
+          box-sizing: border-box;
+        }
+        * { box-sizing: border-box; }
+        .wrap {
+          max-width: 820px;
+          margin: 0 auto;
+          padding: 12px 12px 64px;
+        }
+        .header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          flex-wrap: wrap;
+          margin-bottom: 14px;
+        }
+        .header-left {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        .title {
+          font-size: 22px;
+          font-weight: 700;
+          letter-spacing: -0.02em;
+        }
+        .count-badge {
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          font-size: 13px;
+          font-weight: 700;
+          padding: 3px 10px;
+          border-radius: 999px;
+        }
+        .header-actions {
+          display: flex;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .btn-ghost {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color, #212121);
+          padding: 7px 11px;
+          border-radius: 10px;
+          font-size: 13px;
+          font-weight: 500;
+          cursor: pointer;
+        }
+        .btn-ghost:active { transform: scale(0.97); }
+        .quick-card {
+          background: var(--card-background-color, #fff);
+          border-radius: 16px;
+          padding: 12px;
+          box-shadow: var(--ha-card-box-shadow, 0 2px 8px rgba(0,0,0,0.06));
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
+          margin-bottom: 14px;
+        }
+        .quick-row {
+          display: flex;
+          gap: 8px;
+        }
+        #quick-input {
+          flex: 1;
+          min-width: 0;
+          padding: 11px 14px;
+          border-radius: 12px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          background: var(--primary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-size: 15px;
+          outline: none;
+        }
+        #quick-input:focus {
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .btn-primary {
+          border: none;
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          padding: 11px 16px;
+          border-radius: 12px;
+          font-size: 14px;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .btn-primary:disabled { opacity: 0.6; }
+        .voice-hint {
+          margin-top: 7px;
+          font-size: 12px;
+          color: var(--secondary-text-color, #757575);
+        }
+        .error-banner {
+          background: rgba(244, 67, 54, 0.12);
+          color: #e53935;
+          border: 1px solid rgba(244, 67, 54, 0.3);
+          padding: 10px 14px;
+          border-radius: 12px;
+          margin-bottom: 12px;
+          font-size: 13px;
+        }
+        .frequent-bar {
+          margin-bottom: 14px;
+        }
+        .section-label {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--secondary-text-color, #757575);
+          margin-bottom: 7px;
+          text-transform: uppercase;
+          letter-spacing: 0.04em;
+        }
+        .chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+        }
+        .chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 6px 11px;
+          border-radius: 999px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color, #212121);
+          font-size: 13px;
+          cursor: pointer;
+        }
+        .chip:active { transform: scale(0.96); }
+        .chip-qty {
+          font-size: 11px;
+          color: var(--secondary-text-color, #757575);
+        }
+        .cat-group {
+          background: var(--card-background-color, #fff);
+          border-radius: 16px;
+          margin-bottom: 12px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
+          overflow: hidden;
+          box-shadow: var(--ha-card-box-shadow, 0 2px 6px rgba(0,0,0,0.04));
+        }
+        .cat-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 10px 14px;
+          background: rgba(128, 128, 128, 0.07);
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+        }
+        .cat-title {
+          font-size: 14px;
+          font-weight: 700;
+        }
+        .cat-badge {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--secondary-text-color, #757575);
+        }
+        .item-list {
+          display: flex;
+          flex-direction: column;
+        }
+        .item-row {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          padding: 10px 12px;
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.12));
+        }
+        .item-row:last-child { border-bottom: none; }
+        .item-row.is-checked { opacity: 0.58; }
+        .item-row.is-checked .item-name { text-decoration: line-through; }
+        .check-btn {
+          background: none;
+          border: none;
+          padding: 4px;
+          cursor: pointer;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .check-circle {
+          width: 26px;
+          height: 26px;
+          border-radius: 50%;
+          border: 2px solid var(--primary-color, #03a9f4);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          font-size: 14px;
+          font-weight: 700;
+          color: #fff;
+        }
+        .check-circle.checked {
+          background: #43a047;
+          border-color: #43a047;
+        }
+        .item-main {
+          flex: 1;
+          min-width: 0;
+          cursor: pointer;
+          padding: 2px 0;
+        }
+        .item-name {
+          font-size: 16px;
+          font-weight: 600;
+          line-height: 1.25;
+          word-break: break-word;
+        }
+        .item-meta {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          gap: 6px;
+          margin-top: 3px;
+        }
+        .note-pill {
+          font-size: 12px;
+          padding: 1px 7px;
+          border-radius: 6px;
+          background: rgba(3, 169, 244, 0.12);
+          color: var(--primary-color, #0288d1);
+        }
+        .who-tag {
+          font-size: 11px;
+          color: var(--secondary-text-color, #888);
+        }
+        .stepper {
+          display: flex;
+          align-items: center;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .step-btn {
+          width: 32px;
+          height: 32px;
+          border-radius: 9px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+          background: var(--primary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-size: 18px;
+          line-height: 1;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+        }
+        .step-btn:active { transform: scale(0.92); }
+        .qty-pill {
+          min-width: 58px;
+          padding: 6px 8px;
+          border-radius: 9px;
+          border: 1px solid transparent;
+          background: rgba(128, 128, 128, 0.1);
+          color: var(--primary-text-color, #212121);
+          font-size: 13px;
+          font-weight: 700;
+          cursor: pointer;
+          text-align: center;
+        }
+        .qty-readonly {
+          font-size: 13px;
+          color: var(--secondary-text-color, #888);
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .bought-price-tag {
+          font-size: 12px;
+          font-weight: 700;
+          padding: 2px 7px;
+          border-radius: 7px;
+          background: rgba(67, 160, 71, 0.14);
+          color: #2e7d32;
+        }
+        .empty-state {
+          text-align: center;
+          padding: 42px 18px;
+          background: var(--card-background-color, #fff);
+          border-radius: 16px;
+          border: 1px dashed var(--divider-color, rgba(128,128,128,0.35));
+          margin-bottom: 14px;
+        }
+        .empty-icon { font-size: 40px; margin-bottom: 8px; }
+        .empty-title { font-size: 17px; font-weight: 700; margin-bottom: 6px; }
+        .empty-sub { font-size: 13px; color: var(--secondary-text-color, #757575); }
+        .checked-section {
+          margin-top: 18px;
+        }
+        .checked-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          margin-bottom: 8px;
+        }
+        .checked-toggle {
+          background: none;
+          border: none;
+          color: var(--secondary-text-color, #757575);
+          font-size: 14px;
+          font-weight: 600;
+          cursor: pointer;
+          padding: 4px 2px;
+        }
+        .btn-danger-ghost {
+          background: none;
+          border: 1px solid rgba(229, 57, 53, 0.35);
+          color: #e53935;
+          padding: 5px 10px;
+          border-radius: 9px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .checked-list {
+          background: var(--card-background-color, #fff);
+          border-radius: 14px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.16));
+          overflow: hidden;
+        }
+        .modal-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(0, 0, 0, 0.55);
+          display: flex;
+          align-items: flex-end;
+          justify-content: center;
+          z-index: 999;
+          padding: 12px;
+        }
+        @media (min-width: 600px) {
+          .modal-backdrop { align-items: center; }
+        }
+        .modal {
+          width: 100%;
+          max-width: 460px;
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color, #212121);
+          border-radius: 18px;
+          box-shadow: 0 12px 36px rgba(0,0,0,0.35);
+          overflow: hidden;
+        }
+        .modal-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 14px 16px;
+          font-size: 16px;
+          font-weight: 700;
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+        }
+        .icon-btn {
+          background: none;
+          border: none;
+          font-size: 18px;
+          color: var(--secondary-text-color, #757575);
+          cursor: pointer;
+          padding: 4px 8px;
+        }
+        .modal-body {
+          padding: 14px 16px 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .field {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--secondary-text-color, #757575);
+        }
+        .field input, .field select {
+          padding: 10px 12px;
+          border-radius: 10px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          background: var(--primary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-size: 15px;
+        }
+        .row-2 {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 10px;
+        }
+        .unit-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin-top: -4px;
+        }
+        .unit-chip {
+          padding: 5px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+          background: var(--primary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .unit-chip.active {
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .modal-hint {
+          font-size: 12px;
+          color: var(--secondary-text-color, #757575);
+        }
+        .modal-actions {
+          display: flex;
+          justify-content: space-between;
+          gap: 10px;
+          margin-top: 4px;
+        }
+        .btn-danger {
+          border: none;
+          background: rgba(229, 57, 53, 0.14);
+          color: #e53935;
+          padding: 11px 14px;
+          border-radius: 12px;
+          font-size: 14px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .toast {
+          position: fixed;
+          bottom: 20px;
+          left: 50%;
+          transform: translateX(-50%);
+          background: rgba(30, 30, 30, 0.92);
+          color: #fff;
+          padding: 10px 18px;
+          border-radius: 999px;
+          font-size: 13px;
+          font-weight: 600;
+          z-index: 1000;
+          box-shadow: 0 4px 16px rgba(0,0,0,0.3);
+        }
+        .tabs {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 6px;
+          background: rgba(128, 128, 128, 0.12);
+          padding: 4px;
+          border-radius: 13px;
+          margin-bottom: 14px;
+        }
+        .tab-btn {
+          border: none;
+          background: transparent;
+          color: var(--secondary-text-color, #757575);
+          padding: 9px 6px;
+          border-radius: 10px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .tab-btn.active {
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color, #212121);
+          box-shadow: 0 1px 4px rgba(0,0,0,0.12);
+        }
+        .period-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+          margin-bottom: 12px;
+        }
+        .period-pills {
+          display: flex;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .period-pill {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color, #212121);
+          padding: 6px 12px;
+          border-radius: 999px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .period-pill.active {
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .kpi-grid {
+          display: grid;
+          grid-template-columns: repeat(3, 1fr);
+          gap: 8px;
+          margin-bottom: 12px;
+        }
+        .kpi-card {
+          background: var(--card-background-color, #fff);
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.18));
+          border-radius: 14px;
+          padding: 12px 10px;
+          text-align: center;
+        }
+        .kpi-card.accent {
+          border-color: rgba(3, 169, 244, 0.35);
+          background: rgba(3, 169, 244, 0.06);
+        }
+        .kpi-val {
+          font-size: 18px;
+          font-weight: 800;
+          line-height: 1.2;
+        }
+        .kpi-lbl {
+          font-size: 11px;
+          color: var(--secondary-text-color, #757575);
+          margin-top: 4px;
+        }
+        .stats-body {
+          padding: 10px 14px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+        }
+        .bar-row {
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .bar-top {
+          display: flex;
+          justify-content: space-between;
+          font-size: 13px;
+          gap: 8px;
+        }
+        .bar-nums {
+          color: var(--secondary-text-color, #757575);
+          white-space: nowrap;
+        }
+        .bar-track {
+          height: 7px;
+          background: rgba(128, 128, 128, 0.14);
+          border-radius: 999px;
+          overflow: hidden;
+        }
+        .bar-fill {
+          height: 100%;
+          background: var(--primary-color, #03a9f4);
+          border-radius: 999px;
+        }
+        .rank-num {
+          width: 24px;
+          height: 24px;
+          border-radius: 50%;
+          background: rgba(128,128,128,0.14);
+          font-size: 12px;
+          font-weight: 700;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .spent-pill {
+          font-size: 13px;
+          font-weight: 700;
+          color: var(--primary-color, #0288d1);
+          white-space: nowrap;
+        }
+        .hist-qty {
+          font-size: 13px;
+          font-weight: 500;
+          color: var(--secondary-text-color, #757575);
+          margin-left: 4px;
+        }
+        .price-btn {
+          border: 1px dashed var(--divider-color, rgba(128,128,128,0.4));
+          background: transparent;
+          color: var(--secondary-text-color, #757575);
+          padding: 6px 10px;
+          border-radius: 10px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+        }
+        .price-btn.has-price {
+          border-style: solid;
+          border-color: rgba(67, 160, 71, 0.4);
+          background: rgba(67, 160, 71, 0.1);
+          color: #2e7d32;
+        }
+        .del-mini {
+          border: none;
+          background: none;
+          color: var(--secondary-text-color, #999);
+          font-size: 18px;
+          padding: 4px 6px;
+          cursor: pointer;
+        }
+        .list-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+          margin-bottom: 10px;
+        }
+        .list-bar-left {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .list-current-name {
+          font-size: 15px;
+          font-weight: 700;
+        }
+        .list-pill {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+          background: var(--card-background-color, #fff);
+          color: var(--primary-text-color, #212121);
+          padding: 5px 11px;
+          border-radius: 999px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .list-pill.active {
+          background: var(--primary-color, #03a9f4);
+          color: #fff;
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .icon-mini {
+          border: none;
+          background: none;
+          font-size: 14px;
+          cursor: pointer;
+          padding: 3px 5px;
+        }
+        .btn-new-list {
+          border: 1px solid var(--primary-color, #03a9f4);
+          background: rgba(3, 169, 244, 0.08);
+          color: var(--primary-color, #0288d1);
+          padding: 6px 12px;
+          border-radius: 10px;
+          font-size: 13px;
+          font-weight: 600;
+          cursor: pointer;
+        }
+        .done-banner {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+          flex-wrap: wrap;
+          background: rgba(67, 160, 71, 0.12);
+          border: 1px solid rgba(67, 160, 71, 0.35);
+          border-radius: 14px;
+          padding: 12px 14px;
+          margin-bottom: 12px;
+          font-size: 14px;
+        }
+        .done-sub {
+          font-size: 12px;
+          color: var(--secondary-text-color, #666);
+          margin-top: 3px;
+        }
+        .check-opt {
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          font-size: 13px;
+          cursor: pointer;
+        }
+        .check-opt input { margin-top: 2px; }
+        .trip-wrap {
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.12));
+        }
+        .trip-wrap:last-child { border-bottom: none; }
+        .trip-row {
+          width: 100%;
+          border: none;
+          background: transparent;
+          color: inherit;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 10px;
+          padding: 11px 14px;
+          cursor: pointer;
+          text-align: left;
+        }
+        .trip-left {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .trip-arrow {
+          font-size: 13px;
+          color: var(--secondary-text-color, #757575);
+        }
+        .trip-items {
+          background: rgba(128, 128, 128, 0.05);
+          padding: 6px 14px 10px 32px;
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+        }
+        .trip-item-line {
+          display: flex;
+          justify-content: space-between;
+          gap: 8px;
+          font-size: 13px;
+        }
+        .trip-item-price {
+          font-weight: 600;
+          color: var(--secondary-text-color, #757575);
+          white-space: nowrap;
+        }
+        .compact-select {
+          padding: 10px 8px;
+          border-radius: 12px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.3));
+          background: var(--primary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-size: 13px;
+        }
+        .menu-body {
+          padding: 12px 14px 14px;
+        }
+        .menu-desc {
+          font-size: 13px;
+          color: var(--secondary-text-color, #666);
+          line-height: 1.4;
+          margin-bottom: 8px;
+        }
+        .macro-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          margin-bottom: 8px;
+        }
+        .macro-pill {
+          font-size: 12px;
+          font-weight: 600;
+          padding: 4px 9px;
+          border-radius: 8px;
+          background: rgba(3, 169, 244, 0.1);
+          color: var(--primary-color, #0288d1);
+        }
+        .ing-list {
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+          margin-bottom: 12px;
+        }
+        .ing-row {
+          display: flex;
+          align-items: flex-start;
+          gap: 8px;
+          font-size: 14px;
+          cursor: pointer;
+        }
+        .ing-row input { margin-top: 3px; }
+        .menu-actions {
+          display: flex;
+          justify-content: space-between;
+          gap: 8px;
+          flex-wrap: wrap;
+          margin-bottom: 10px;
+        }
+        .steps-box, .dish-card {
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+          border-radius: 11px;
+          padding: 8px 11px;
+          margin-bottom: 8px;
+        }
+        .steps-box summary, .dish-card summary {
+          cursor: pointer;
+          font-size: 13px;
+          font-weight: 600;
+          display: flex;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .steps-list {
+          margin: 8px 0 2px;
+          padding-left: 18px;
+          font-size: 13px;
+          line-height: 1.45;
+        }
+        .steps-list li { margin-bottom: 5px; }
+        .dish-inner { padding-top: 8px; }
+        .rcpt-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 6px 0;
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+        }
+        .rcpt-main { flex: 1; min-width: 0; }
+        .rcpt-name { font-size: 14px; font-weight: 600; }
+        .rcpt-match { font-size: 11px; color: #2e7d32; font-weight: 600; }
+        .rcpt-price {
+          width: 78px;
+          padding: 6px 8px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.35));
+          background: var(--primary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-size: 13px;
+          font-weight: 700;
+          text-align: right;
+        }
+        .suggest-box {
+          display: none;
+          flex-direction: column;
+          margin-top: 8px;
+          border: 1px solid var(--divider-color, rgba(128,128,128,0.25));
+          border-radius: 12px;
+          overflow: hidden;
+          background: var(--primary-background-color, #fafafa);
+        }
+        .suggest-item {
+          border: none;
+          border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+          background: transparent;
+          color: var(--primary-text-color, #212121);
+          padding: 9px 12px;
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          gap: 8px;
+          font-size: 14px;
+          cursor: pointer;
+          text-align: left;
+        }
+        .suggest-item:last-child { border-bottom: none; }
+      </style>
+
+      <input id="receipt-file-input" type="file" accept="image/*" style="display:none" />
+
+      <div class="wrap">
+        <div class="header">
+          <div class="header-left">
+            <span class="title">🛒 ${escapeHtml(title)}</span>
+            <span class="count-badge">${unchecked.length}</span>
+          </div>
+          <div class="header-actions">
+            <button id="btn-scan-receipt" class="btn-ghost" title="Сфотографировать или загрузить чек Magnum / супермаркета">📸 Чек</button>
+            <button id="btn-tg-sync" class="btn-ghost" title="Обновить живой пост в Telegram">📤 TG</button>
+            <button id="btn-tg-new" class="btn-ghost" title="Создать новое сообщение в Telegram">🆕 Пост</button>
+            <button id="btn-refresh" class="btn-ghost" title="Обновить">${this._loading || this._historyLoading ? "⏳" : "🔄"}</button>
+          </div>
+        </div>
+
+        <div class="tabs">
+          <button class="tab-btn ${this._activeTab === "list" ? "active" : ""}" data-tab="list">🛒 Список (${unchecked.length})</button>
+          <button class="tab-btn ${this._activeTab === "menu" ? "active" : ""}" data-tab="menu">🍳 Меню и НГ</button>
+          <button class="tab-btn ${this._activeTab === "history" ? "active" : ""}" data-tab="history">📊 История</button>
+        </div>
+
+        ${this._error ? `<div class="error-banner">⚠️ ${escapeHtml(this._error)}</div>` : ""}
+
+        ${
+          this._activeTab === "list"
+            ? `${listBarHtml}
+              ${allDoneBannerHtml}
+              <div class="quick-card">
+                <div class="quick-row">
+                  <input
+                    id="quick-input"
+                    type="text"
+                    placeholder="Добавить: хлеб, 2 л молока, сыр 300 г..."
+                    value="${escapeHtml(this._quickText)}"
+                    autocomplete="off"
+                  />
+                  <button id="quick-btn" class="btn-primary" ${this._busy ? "disabled" : ""}>
+                    ${this._busy ? "..." : "Добавить"}
+                  </button>
+                </div>
+                <div id="quick-suggestions" class="suggest-box"></div>
+                <div class="voice-hint">
+                  🎙️ Голосом: «Алиса, попроси <b>${escapeHtml(this._state?.skill_name || title)}</b> добавить ...» или «сколько калорий в ...»
+                </div>
+              </div>
+              ${frequentHtml}
+              ${activeHtml}
+              ${checkedHtml}`
+            : this._activeTab === "menu"
+            ? menuHtml
+            : historyHtml
+        }
+      </div>
+
+      ${modalHtml}
+      ${buyModalHtml}
+      ${newListModalHtml}
+      ${histModalHtml}
+      ${catModalHtml}
+      ${mergeModalHtml}
+      ${receiptModalHtml}
+      ${this._toast ? `<div class="toast">${escapeHtml(this._toast)}</div>` : ""}
+    `;
+
+    this._bindEvents();
+  }
+}
+
+if (!customElements.get("alice-shopping-card")) {
+  customElements.define("alice-shopping-card", AliceShoppingCard);
+}
+
+window.customCards = window.customCards || [];
+window.customCards.push({
+  type: "alice-shopping-card",
+  name: "Alice Shopping (Купить пожрать)",
+  description: "Семейный список покупок с Алисой, весами, отделами и Telegram",
+});

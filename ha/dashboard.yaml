@@ -1,0 +1,19 @@
+# Отдельный дашборд Home Assistant «🛒 Покупки»
+# Создайте дашборд в Настройки -> Панели -> Добавить панель:
+#   Название: Покупки
+#   Значок: mdi:cart
+#   URL: shopping
+#   Только администратор: ВЫКЛ (чтобы был доступен всей семье!)
+#   Показывать на боковой панели: ВКЛ
+#
+# Затем откройте дашборд -> Редактировать -> Редактор кода (Raw) и вставьте:
+
+views:
+  - title: Купить пожрать
+    path: main
+    icon: mdi:cart
+    panel: true
+    cards:
+      - type: custom:alice-shopping-card
+        title: Купить пожрать
+        version_entity: sensor.spisok_pokupok_alisa_versiia_spiska_pokupok

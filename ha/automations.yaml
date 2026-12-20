@@ -1,0 +1,200 @@
+# ==============================================================================
+# Автоматизации Home Assistant для AliceShopList («Купить пожрать»)
+# ==============================================================================
+# 1. Создайте 2 вспомогательных helper-а (Настройки -> Устройства и службы ->
+#    Вспомогательные -> Текст) или добавьте в configuration.yaml:
+#
+#    input_text:
+#      alice_shopping_tg_message_id:
+#        name: "Список покупок — ID сообщения в Telegram"
+#        max: 64
+#        initial: ""
+#      alice_shopping_tg_prompt_id:
+#        name: "Список покупок — ID вопроса цены в Telegram"
+#        max: 64
+#        initial: ""
+#
+# 2. Замените YOUR_TELEGRAM_CHAT_ID на ваш chat_id (личный чат или канал -100...).
+# 3. Если в этом же Telegram-чате работает другой чат-агент (реагирует на любой
+#    telegram_text), добавьте ему условие-защиту:
+#      {{ not (trigger.event.event_type == 'telegram_text'
+#         and is_state('binary_sensor.spisok_pokupok_alisa_ozhidaet_tsenu_v_telegram', 'on')
+#         and (trigger.event.data.text | replace(' ', '') | lower
+#              is match('^\\d+([.,]\\d+)?(₸|тг|тенге|руб|р|₽)?$'))) }}
+# ==============================================================================
+
+- id: alice_shopping_telegram_live_sync
+  alias: "Покупки: Живой пост списка в Telegram"
+  description: >-
+    Редактирует одно и то же сообщение со списком покупок и интерактивными кнопками в Telegram;
+    при новом походе или нажатии «Новый пост» создаёт новое сообщение и запоминает его ID.
+  mode: queued
+  max: 5
+  triggers:
+    - trigger: mqtt
+      topic: "alice-shopping/telegram/sync"
+  variables:
+    channel_chat_id: YOUR_TELEGRAM_CHAT_ID
+    saved_msg_id: "{{ states('input_text.alice_shopping_tg_message_id') | default('', true) | trim }}"
+  actions:
+    - if:
+        - condition: template
+          value_template: >-
+            {{
+              (trigger.payload_json.force_new | default(false))
+              or (saved_msg_id in ['', 'unknown', 'unavailable'])
+              or (not (saved_msg_id | is_number))
+            }}
+      then:
+        - action: telegram_bot.send_message
+          data:
+            chat_id: "{{ channel_chat_id }}"
+            message: "{{ trigger.payload_json.text }}"
+            parse_mode: plain_text
+            disable_notification: false
+            inline_keyboard: "{{ trigger.payload_json.inline_keyboard | default([]) }}"
+          response_variable: tg_resp
+        - if:
+            - condition: template
+              value_template: "{{ tg_resp is defined and (tg_resp.chats | default([]) | length) > 0 }}"
+          then:
+            - action: input_text.set_value
+              target:
+                entity_id: input_text.alice_shopping_tg_message_id
+              data:
+                value: "{{ tg_resp.chats[0].message_id }}"
+      else:
+        - action: telegram_bot.edit_message
+          continue_on_error: true
+          data:
+            chat_id: "{{ channel_chat_id }}"
+            message_id: "{{ saved_msg_id | int }}"
+            message: "{{ trigger.payload_json.text }}"
+            parse_mode: plain_text
+            inline_keyboard: "{{ trigger.payload_json.inline_keyboard | default([]) }}"
+
+- id: alice_shopping_telegram_callbacks
+  alias: "Покупки: Тапы по кнопкам в Telegram"
+  description: "Обрабатывает нажатия на товары, выбор цены, отмену, новый список и очистку купленного в Telegram."
+  mode: queued
+  max: 10
+  triggers:
+    - trigger: event
+      event_type: telegram_callback
+      event_data:
+        command: "/shop_toggle"
+    - trigger: event
+      event_type: telegram_callback
+      event_data:
+        command: "/shop_price"
+    - trigger: event
+      event_type: telegram_callback
+      event_data:
+        command: "/shop_price_cancel"
+    - trigger: event
+      event_type: telegram_callback
+      event_data:
+        command: "/shop_new_list"
+    - trigger: event
+      event_type: telegram_callback
+      event_data:
+        command: "/shop_clear_checked"
+  actions:
+    - action: mqtt.publish
+      data:
+        topic: "alice-shopping/telegram/callback"
+        payload: >-
+          {{
+            {
+              "command": trigger.event.data.command,
+              "args": trigger.event.data.args | default([])
+            } | tojson
+          }}
+    - action: telegram_bot.answer_callback_query
+      data:
+        callback_query_id: "{{ trigger.event.data.id }}"
+        message: ""
+
+- id: alice_shopping_telegram_price_prompt
+  alias: "Покупки: Запрос и приём цены в Telegram"
+  description: "Спрашивает цену при тапе на товар в Telegram, принимает числовой ответ и удаляет временный вопрос после записи."
+  mode: queued
+  max: 10
+  triggers:
+    - id: prompt
+      trigger: mqtt
+      topic: "alice-shopping/telegram/prompt"
+    - id: clear
+      trigger: mqtt
+      topic: "alice-shopping/telegram/prompt_clear"
+    - id: reply
+      trigger: event
+      event_type: telegram_text
+  variables:
+    channel_chat_id: YOUR_TELEGRAM_CHAT_ID
+    old_prompt_id: "{{ states('input_text.alice_shopping_tg_prompt_id') | default('', true) | trim }}"
+  actions:
+    - choose:
+        - conditions:
+            - condition: trigger
+              id: prompt
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ old_prompt_id | is_number }}"
+              then:
+                - action: telegram_bot.delete_message
+                  continue_on_error: true
+                  data:
+                    chat_id: "{{ channel_chat_id }}"
+                    message_id: "{{ old_prompt_id | int }}"
+            - action: telegram_bot.send_message
+              data:
+                chat_id: "{{ channel_chat_id }}"
+                message: "{{ trigger.payload_json.text }}"
+                parse_mode: plain_text
+                disable_notification: true
+                inline_keyboard: "{{ trigger.payload_json.inline_keyboard | default([]) }}"
+              response_variable: prompt_resp
+            - if:
+                - condition: template
+                  value_template: "{{ prompt_resp is defined and (prompt_resp.chats | default([]) | length) > 0 }}"
+              then:
+                - action: input_text.set_value
+                  target:
+                    entity_id: input_text.alice_shopping_tg_prompt_id
+                  data:
+                    value: "{{ prompt_resp.chats[0].message_id }}"
+        - conditions:
+            - condition: trigger
+              id: clear
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ old_prompt_id | is_number }}"
+              then:
+                - action: telegram_bot.delete_message
+                  continue_on_error: true
+                  data:
+                    chat_id: "{{ channel_chat_id }}"
+                    message_id: "{{ old_prompt_id | int }}"
+            - action: input_text.set_value
+              target:
+                entity_id: input_text.alice_shopping_tg_prompt_id
+              data:
+                value: ""
+        - conditions:
+            - condition: trigger
+              id: reply
+            - condition: state
+              entity_id: binary_sensor.spisok_pokupok_alisa_ozhidaet_tsenu_v_telegram
+              state: "on"
+            - condition: template
+              value_template: "{{ trigger.event.data.chat_id | int == channel_chat_id | int }}"
+            - condition: template
+              value_template: "{{ trigger.event.data.text | replace(' ', '') | lower is match('^\\d+([.,]\\d+)?(₸|тг|тенге|руб|р|₽)?$') }}"
+          sequence:
+            - action: mqtt.publish
+              data:
+                topic: "alice-shopping/telegram/text"
+                payload: "{{ {'text': trigger.event.data.text} | tojson }}"
