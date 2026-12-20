@@ -38,7 +38,15 @@ class AliceShoppingCard extends HTMLElement {
     this._receiptResult = null;
     this._receiptApplying = false;
     this._historyDays = 30;
-    this._historySubTab = "analytics"; // "analytics" | "catalog"
+    this._historySubTab = "analytics"; // "analytics" | "deals" | "catalog"
+    this._packagedAnalytics = null;
+    this._packagedLoading = false;
+    this._magnumPromos = null;
+    this._magnumPromosLoading = false;
+    this._priceCompareLoading = false;
+    this._priceCompareResult = null;
+    this._priceCompareTarget = null;
+    this._lastUsedStore = "";
     this._catalogSearch = "";
     this._editingCatalog = null;
     this._mergingCatalog = null;
@@ -264,6 +272,11 @@ class AliceShoppingCard extends HTMLElement {
 
     const payload = { checked: true, quantity: qtyVal };
     if (priceVal !== null) payload.price = priceVal;
+    const storeVal = form?.querySelector('[name="store"]')?.value?.trim() || "";
+    if (storeVal) {
+      payload.store = storeVal;
+      this._lastUsedStore = storeVal;
+    }
 
     this._buyingItem = null;
     this._render();
@@ -381,8 +394,9 @@ class AliceShoppingCard extends HTMLElement {
     const form = ev.target;
     const raw = form.querySelector('[name="price"]').value.trim().replace(/\s+/g, "").replace(",", ".");
     const note = form.querySelector('[name="note"]').value.trim();
+    const store = form.querySelector('[name="store"]')?.value?.trim() ?? "";
     const id = this._editingHistoryEntry.id;
-    const body = raw === "" ? { clear_price: true, note } : { price: Math.max(0, parseFloat(raw) || 0), note };
+    const body = raw === "" ? { clear_price: true, note, store } : { price: Math.max(0, parseFloat(raw) || 0), note, store };
     this._editingHistoryEntry = null;
     this._render();
     try {
@@ -422,6 +436,72 @@ class AliceShoppingCard extends HTMLElement {
       this._showToast("CSV выгружен");
     } catch (err) {
       this._showToast("Ошибка экспорта CSV");
+    }
+  }
+
+  async _loadPackagedAnalytics(silent = false) {
+    if (!this._hass) return;
+    if (!silent) {
+      this._packagedLoading = true;
+      this._render();
+    }
+    try {
+      const days = this._historyDays === 0 ? 0 : Math.max(this._historyDays, 90);
+      this._packagedAnalytics = await this._api("GET", `analytics/packaged?days=${days}`);
+    } catch (err) {
+      this._showToast("Не удалось загрузить аналитику фасовок");
+    } finally {
+      this._packagedLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleMarkPackaged(catalogId) {
+    try {
+      await this._api("PATCH", `catalog/${catalogId}`, { is_packaged: true });
+      this._showToast("📦 Добавлено в сравнение фасованных товаров");
+      await this._loadState(true);
+      await this._loadPackagedAnalytics(true);
+    } catch (err) {
+      this._showToast("Не удалось обновить карточку");
+    }
+  }
+
+  async _handleCheckMagnumPromos(forceRefresh = false) {
+    if (this._magnumPromosLoading) return;
+    this._magnumPromosLoading = true;
+    this._render();
+    try {
+      this._magnumPromos = await this._api("POST", "prices/magnum-promos", {
+        list_id: this._selectedListId,
+        force_refresh: forceRefresh,
+      });
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось проверить акции Magnum"}`);
+    } finally {
+      this._magnumPromosLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleCompareOnlinePrice({ catalogId = null, product, note = "", forceRefresh = false }) {
+    if (!product || this._priceCompareLoading) return;
+    this._priceCompareTarget = { catalogId, product, note };
+    this._priceCompareLoading = true;
+    this._priceCompareResult = null;
+    this._render();
+    try {
+      this._priceCompareResult = await this._api("POST", "prices/compare", {
+        product,
+        catalog_id: catalogId,
+        note,
+        force_refresh: forceRefresh,
+      });
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось сравнить цены"}`);
+    } finally {
+      this._priceCompareLoading = false;
+      this._render();
     }
   }
 
@@ -594,6 +674,7 @@ class AliceShoppingCard extends HTMLElement {
           category: it.category || "other",
           price: it.price !== "" && it.price !== null && it.price !== undefined ? Number(it.price) : null,
           matched_item_id: it.matched_item_id || null,
+          is_packaged: Boolean(it.is_packaged),
           include: Boolean(it.include),
         })),
       });
@@ -715,8 +796,12 @@ class AliceShoppingCard extends HTMLElement {
     });
 
     root.querySelector("#btn-refresh")?.addEventListener("click", () => {
-      if (this._activeTab === "history") this._loadHistory(false);
-      else this._loadState(false);
+      if (this._activeTab === "history") {
+        if (this._historySubTab === "deals") this._loadPackagedAnalytics(false);
+        else this._loadHistory(false);
+      } else {
+        this._loadState(false);
+      }
     });
     root.querySelector("#btn-tg-sync")?.addEventListener("click", () => this._handleTelegramSync(false));
     root.querySelector("#btn-tg-new")?.addEventListener("click", () => this._handleTelegramSync(true));
@@ -875,6 +960,54 @@ class AliceShoppingCard extends HTMLElement {
       el.addEventListener("click", () => {
         this._historySubTab = el.dataset.histSub;
         this._render();
+        if (this._historySubTab === "deals") {
+          this._loadPackagedAnalytics(false);
+        }
+      });
+    });
+    root.querySelector("#btn-check-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(false));
+    root.querySelector("#btn-refresh-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(true));
+    root.querySelectorAll("[data-mark-packaged]").forEach((el) => {
+      el.addEventListener("click", () => this._handleMarkPackaged(Number(el.dataset.markPackaged)));
+    });
+    root.querySelectorAll("[data-compare-cat]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleCompareOnlinePrice({
+          catalogId: Number(el.dataset.compareCat) || null,
+          product: el.dataset.compareName || "",
+          note: el.dataset.compareNote || "",
+          forceRefresh: false,
+        });
+      });
+    });
+    root.querySelector("#compare-modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "compare-modal-backdrop" && !this._priceCompareLoading) {
+        this._priceCompareResult = null;
+        this._render();
+      }
+    });
+    root.querySelector("#compare-modal-close")?.addEventListener("click", () => {
+      this._priceCompareResult = null;
+      this._render();
+    });
+    root.querySelector("#btn-close-compare-ok")?.addEventListener("click", () => {
+      this._priceCompareResult = null;
+      this._render();
+    });
+    root.querySelector("#btn-refresh-compare")?.addEventListener("click", () => {
+      if (this._priceCompareTarget) {
+        this._handleCompareOnlinePrice({ ...this._priceCompareTarget, forceRefresh: true });
+      }
+    });
+    root.querySelectorAll("[data-store-chip]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const [scope, stName] = String(el.dataset.storeChip || "").split(":");
+        const formId = scope === "hist" ? "#hist-price-form" : "#buy-form";
+        const inp = root.querySelector(`${formId} [name="store"]`);
+        if (inp) inp.value = stName || "";
+        root.querySelectorAll(`[data-store-chip^="${scope}:"]`).forEach((c) => c.classList.remove("active"));
+        el.classList.add("active");
       });
     });
     root.querySelector("#cat-search-input")?.addEventListener("input", (e) => {
@@ -1191,7 +1324,7 @@ class AliceShoppingCard extends HTMLElement {
             <span class="count-badge">${unchecked.length}</span>
           </div>
           <div class="header-actions">
-            <button id="btn-scan-receipt" class="btn-ghost" title="Сфотографировать или загрузить чек Magnum / супермаркета">📸 Чек</button>
+            <button id="btn-scan-receipt" class="btn-ghost" title="Сфотографировать чек или загрузить скриншот корзины Magnum Go / Kaspi / Arbuz">📸 Чек</button>
             <button id="btn-tg-sync" class="btn-ghost" title="Обновить живой пост в Telegram">📤 TG</button>
             <button id="btn-tg-new" class="btn-ghost" title="Создать новое сообщение в Telegram">🆕 Пост</button>
             <button id="btn-refresh" class="btn-ghost" title="Обновить">${this._loading || this._historyLoading ? "⏳" : "🔄"}</button>

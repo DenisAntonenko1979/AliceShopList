@@ -66,6 +66,8 @@ AliceShopList/
 ├── src/alice_shopping/
 │   ├── config.py                      # Pydantic Settings (.env)
 │   ├── categories.py                  # 12 отделов супермаркета + словарь эвристик
+│   ├── analytics.py                   # Движок честной цены за кг/л/шт + детектор шринкфляции
+│   ├── platforms.py                   # 1-тап Deep Links на Magnum, Kaspi, Arbuz.kz, Small
 │   ├── schemas.py                     # Pydantic-схемы всех HTTP-запросов
 │   ├── db/                            # Модульный слой SQLite (WAL)
 │   │   ├── __init__.py                # Фасад ShoppingDB (композиция репозиториев)
@@ -74,15 +76,16 @@ AliceShopList/
 │   │   ├── lists_repo.py              # Походы/списки, авто-ротация и архивация
 │   │   ├── catalog_repo.py            # Карточки продуктов, синонимы, слияние, кеш КБЖУ
 │   │   ├── items_repo.py              # Позиции списка, отметка «Куплено», 30-мин undo
-│   │   ├── history_repo.py            # История покупок, чеки походов и агрегация
+│   │   ├── history_repo.py            # История покупок, чеки, аналитика фасовок и кеш онлайн-цен
 │   │   └── recipes_repo.py            # Книга избранных рецептов
 │   ├── routes/                        # Модульные FastAPI APIRouter
 │   │   ├── __init__.py
 │   │   ├── shopping.py                # /health, /alice/webhook, /api/state, lists, items, telegram
 │   │   ├── catalog_history.py         # /api/catalog/*, /api/history/* и CSV-экспорт
-│   │   └── culinary.py                # /api/recipes/*, /api/menu/holiday, /api/nutrition, /api/receipts/*
+│   │   ├── culinary.py                # /api/recipes/*, /api/menu/holiday, /api/nutrition, /api/receipts/*
+│   │   └── prices.py                  # /api/analytics/packaged, /api/prices/compare, /api/prices/magnum-promos
 │   ├── parser.py                      # Гибридный парсер: локальный русский + Gemini (1.8 с)
-│   ├── ai_features.py                 # Gemini: рецепты, НГ меню, КБЖУ, Vision-чек + метрики вызовов
+│   ├── ai_features.py                 # Gemini: рецепты, НГ меню, КБЖУ, Vision-чек + Google Search Grounding (Magnum/Kaspi/Arbuz)
 │   ├── alice.py                       # Обработчик протокола Яндекс Диалогов
 │   ├── formatter.py                   # Форматирование текста и inline-клавиатуры Telegram / TTS
 │   ├── mqtt_sync.py                   # MQTT Discovery, дебаунс, колбэки и запрос цены в Telegram
@@ -106,6 +109,7 @@ AliceShopList/
 | `item_catalog` | Единые «Карточки продуктов» | `normalized_name` (UNIQUE), `display_name`, `default_qty`, `default_unit`, `category`, `default_note`, `last_price`, `kcal_100g`, `protein_100g`, `fat_100g`, `carbs_100g`, `aliases_json`, `is_packaged`, `use_count` |
 | `purchase_history` | Журнал всех покупок для аналитики | `id`, `list_id`, `item_id`, `name`, `normalized_name`, `quantity`, `unit`, `category`, `note`, `price`, `store`, `added_by`, `source`, `bought_at` |
 | `recipes` | Избранные рецепты | `id`, `household_id`, `title`, `description`, `servings`, `prep_minutes`, `kcal_per_serving`, `kcal_per_100g`, `protein_g`, `fat_g`, `carbs_g`, `estimated_cost`, `ingredients_json`, `steps_json` |
+| `online_price_cache` | Кеш онлайн-цен и акций (TTL 12 ч) | `cache_key`, `payload_json`, `fetched_at` |
 | `meta` | Служебные метаданные | `version` (инкрементируется при каждом изменении для реалтайм-синка UI) |
 
 ### Алгоритм сопоставления товаров с Карточкой продукта
@@ -145,7 +149,11 @@ AliceShopList/
 | `POST /api/menu/holiday` | Генерация праздничного меню со сводным суммированным списком продуктов |
 | `POST /api/nutrition` | Поиск и кеширование КБЖУ продукта |
 | `POST /api/receipts/scan` | Gemini Vision-распознавание фото чека + авто-матчинг с активным списком |
-| `POST /api/receipts/apply` | Применение подтверждённого чека (цены, история, тег магазина) |
+| `POST /api/receipts/apply` | Применение подтверждённого чека / корзины (цены, история, тег магазина, авто-флаг `is_packaged`) |
+| `GET /api/analytics/packaged` | Аналитика честной цены за кг/л/шт и шринкфляции СТРОГО для фасованных товаров (`is_packaged=true`) |
+| `POST /api/prices/compare` | Онлайн-сравнение цен фасованного товара в Алматы (Magnum, Kaspi, Arbuz, Small) через Gemini Google Search |
+| `POST /api/prices/magnum-promos` | Проверка актуальных акций и скидок Magnum.kz по текущему списку и фасованным карточкам |
+| `GET /api/platforms/links` | Прямые 1-тап ссылки на поиск товара на Magnum/Kaspi/Arbuz/Small |
 | `POST /api/telegram/sync` | Немедленное обновление живого поста или создание нового поста (`force_new`) |
 
 ---

@@ -183,6 +183,7 @@ def apply_receipt(
                     learn_catalog=False,
                     event_source="receipt",
                     store=body.store,
+                    is_packaged=line.is_packaged,
                 )
                 matched_count += 1
                 continue
@@ -195,6 +196,7 @@ def apply_receipt(
             price=line.price,
             store=body.store,
             added_by=actor,
+            is_packaged=line.is_packaged,
         )
         added_count += 1
 

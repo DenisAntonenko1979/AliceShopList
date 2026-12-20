@@ -848,4 +848,172 @@ const CARD_STYLES = `
     text-align: left;
   }
   .suggest-item:last-child { border-bottom: none; }
+  .deal-card {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .deal-card:last-child { border-bottom: none; }
+  .deal-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .deal-price-col {
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .deal-price-big {
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--primary-color, #0288d1);
+    white-space: nowrap;
+  }
+  .deal-sub-nums {
+    font-size: 11px;
+    color: var(--secondary-text-color, #757575);
+    white-space: nowrap;
+  }
+  .trend-pill {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .trend-pill.good {
+    background: rgba(67, 160, 71, 0.14);
+    color: #2e7d32;
+  }
+  .trend-pill.bad {
+    background: rgba(229, 57, 53, 0.13);
+    color: #c62828;
+  }
+  .shrink-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 8px;
+    background: rgba(255, 152, 0, 0.15);
+    color: #e65100;
+    display: inline-block;
+  }
+  .store-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 7px;
+    background: rgba(128, 128, 128, 0.12);
+    color: var(--primary-text-color, #333);
+  }
+  .deal-actions-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .store-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .store-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 11px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .store-link-btn:hover {
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .btn-online-compare {
+    border: 1px solid var(--primary-color, #03a9f4);
+    background: rgba(3, 169, 244, 0.09);
+    color: var(--primary-color, #0288d1);
+    padding: 5px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .spark-svg {
+    display: block;
+    margin-left: auto;
+    margin-top: 2px;
+  }
+  .offer-row {
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: var(--primary-background-color, #fafafa);
+  }
+  .offer-row.is-best {
+    border-color: rgba(67, 160, 71, 0.55);
+    background: rgba(67, 160, 71, 0.06);
+  }
+  .offer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .old-price {
+    text-decoration: line-through;
+    color: var(--secondary-text-color, #888);
+    font-size: 12px;
+    margin-right: 5px;
+  }
+  .promo-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 7px;
+    background: rgba(229, 57, 53, 0.14);
+    color: #d32f2f;
+  }
+  .promo-card {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .promo-card:last-child { border-bottom: none; }
+  .store-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 4px;
+  }
+  .store-chip {
+    padding: 4px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .store-chip.active {
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    border-color: var(--primary-color, #03a9f4);
+  }
 `;

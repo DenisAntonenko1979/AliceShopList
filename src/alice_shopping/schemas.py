@@ -44,6 +44,7 @@ class UpdateItemBody(BaseModel):
     category: str | None = None
     note: str | None = Field(default=None, max_length=300)
     price: float | None = Field(default=None, ge=0)
+    store: str | None = Field(default=None, max_length=80)
     checked: bool | None = None
 
 
@@ -74,6 +75,7 @@ class UpdateHistoryBody(BaseModel):
     quantity: float | None = Field(default=None, gt=0)
     unit: str | None = Field(default=None, max_length=16)
     note: str | None = Field(default=None, max_length=300)
+    store: str | None = Field(default=None, max_length=80)
 
 
 class GenerateRecipeBody(BaseModel):
@@ -137,6 +139,7 @@ class ReceiptApplyLine(BaseModel):
     category: str = "other"
     price: float | None = Field(default=None, ge=0)
     matched_item_id: int | None = None
+    is_packaged: bool = False
     include: bool = True
 
 
@@ -145,3 +148,16 @@ class ReceiptApplyBody(BaseModel):
     list_id: int | None = None
     items: list[ReceiptApplyLine] = Field(default_factory=list)
     added_by: str | None = None
+
+
+class PriceCompareBody(BaseModel):
+    product: str = Field(min_length=1, max_length=180)
+    catalog_id: int | None = None
+    note: str = Field(default="", max_length=200)
+    force_refresh: bool = False
+
+
+class MagnumPromosBody(BaseModel):
+    items: list[str] | None = None
+    list_id: int | None = None
+    force_refresh: bool = False

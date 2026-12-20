@@ -1,16 +1,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import threading
 import time
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from .analytics import compute_offer_unit_price, guess_is_packaged
 from .categories import CATEGORIES, VALID_UNITS, guess_category, normalize_category
 from .config import Settings
-from .db import ShoppingDB, fuzzy_name_match
+from .db import ShoppingDB, fuzzy_name_match, normalize_name
+from .platforms import build_store_links
 
 logger = logging.getLogger(__name__)
 
@@ -83,10 +87,43 @@ class ReceiptLine(BaseModel):
 
 
 class ReceiptScanResult(BaseModel):
-    store: str = Field(default="Магазин", description="Название сети/магазина с чека (например: 'Magnum', 'Small', 'Galmart', 'Kaspi').")
+    store: str = Field(default="Магазин", description="Название сети/магазина с чека или скриншота корзины (например: 'Magnum', 'Magnum Go', 'Small', 'Galmart', 'Kaspi', 'Arbuz', 'Wolt').")
     receipt_date: str = Field(default="", description="Дата на чеке, если видна (например: '19.12.2026').")
-    receipt_total: float = Field(default=0.0, description="Общая итоговая сумма по чеку.")
-    items: list[ReceiptLine] = Field(default_factory=list, description="Все товарные позиции с чека (без пакетов/скидочных строк-итогов).")
+    receipt_total: float = Field(default=0.0, description="Общая итоговая сумма по чеку/корзине.")
+    items: list[ReceiptLine] = Field(default_factory=list, description="Все товарные позиции с чека или корзины (без пакетов/доставки/скидочных строк-итогов).")
+
+
+class OnlinePriceOffer(BaseModel):
+    store: str = Field(description="Площадка / супермаркет: 'Magnum', 'Kaspi Магазин', 'Arbuz.kz', 'Small', 'Galmart' и т.п.")
+    product_title: str = Field(description="Точное название товара с брендом и весом/объёмом.")
+    pack_size_text: str = Field(default="", description="Размер упаковки, например '930 мл', '1 л', '450 г', '180 г', '10 шт'.")
+    price: float = Field(description="Актуальная цена в тенге (числом).")
+    old_price: float | None = Field(default=None, description="Старая цена до скидки, если идёт акция.")
+    is_promo: bool = Field(default=False, description="True, если товар сейчас по акции/скидке.")
+    url: str = Field(default="", description="Прямая ссылка на страницу товара или каталога, если найдена в поиске.")
+    notes: str = Field(default="", description="Короткая пометка (например: 'акция Magnum Club', 'бесплатная доставка Kaspi').")
+
+
+class OnlinePriceComparison(BaseModel):
+    product_query: str = Field(description="Название искомого фасованного товара.")
+    city: str = Field(default="Алматы")
+    best_deal_summary: str = Field(description="Короткий практический вывод (1-2 предложения): где сейчас выгоднее всего и на что обратить внимание по фасовке.")
+    offers: list[OnlinePriceOffer] = Field(default_factory=list, description="Найденные предложения по магазинам Алматы (3-8 позиций).")
+
+
+class MagnumPromoItem(BaseModel):
+    item_name: str = Field(description="К какому товару из списка относится акция.")
+    promo_title: str = Field(description="Название акционного товара / бренда / фасовки в Magnum.")
+    promo_price: float | None = Field(default=None, description="Акционная цена в тенге, если найдена.")
+    old_price: float | None = Field(default=None, description="Обычная цена до скидки, если указана.")
+    discount_text: str = Field(default="", description="Например: '-25%', '2 по цене 1', 'по карте Magnum Club'.")
+    valid_until: str = Field(default="", description="Срок действия акции, если известен.")
+    source_url: str = Field(default="", description="Ссылка на источник акции, если найдена.")
+
+
+class MagnumPromosResult(BaseModel):
+    summary: str = Field(description="Краткая сводка по найденным акциям Magnum в Алматы (1-2 предложения).")
+    promos: list[MagnumPromoItem] = Field(default_factory=list, description="Найденные акции и выгодные предложения.")
 
 
 def _normalize_ingredients(ingredients: list[RecipeIngredient]) -> list[dict[str, Any]]:
@@ -163,20 +200,61 @@ class CulinaryAIService:
         system_instruction: str,
         input_data: Any,
         schema_cls: type[BaseModel],
-    ) -> Any:
+        use_google_search: bool = False,
+    ) -> tuple[Any, list[dict[str, str]]]:
         client = self._ensure_client()
-        interaction = client.interactions.create(
-            model=model,
-            system_instruction=system_instruction,
-            input=input_data,
-            store=False,
-            response_format={
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": schema_cls.model_json_schema(),
-            },
-        )
-        return schema_cls.model_validate_json(interaction.output_text or "{}")
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "system_instruction": system_instruction,
+            "input": input_data,
+            "store": False,
+        }
+        if use_google_search:
+            kwargs["tools"] = [{"type": "google_search"}]
+
+        schema_dict = schema_cls.model_json_schema()
+        try:
+            interaction = client.interactions.create(
+                **kwargs,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": schema_dict,
+                },
+            )
+            parsed = schema_cls.model_validate_json(interaction.output_text or "{}")
+        except Exception as exc:
+            if not use_google_search:
+                raise
+            # Некоторые модели/версии не совмещают tools + response_format — запрашиваем строгий JSON в промпте
+            logger.info("Structured + google_search fallback for %s (%s)", model, exc)
+            json_hint = (
+                f"{system_instruction}\n\n"
+                "ВАЖНО: верни ТОЛЬКО валидный JSON-объект без markdown-блоков, строго соответствующий схеме:\n"
+                f"{json.dumps(schema_dict, ensure_ascii=False)}"
+            )
+            interaction = client.interactions.create(
+                model=model,
+                system_instruction=json_hint,
+                input=input_data,
+                tools=[{"type": "google_search"}],
+                store=False,
+            )
+            raw = (interaction.output_text or "").strip()
+            m = re.search(r"\{.*\}", raw, re.DOTALL)
+            parsed = schema_cls.model_validate_json(m.group(0) if m else "{}")
+
+        sources: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        for step in getattr(interaction, "steps", None) or []:
+            if getattr(step, "type", None) == "google_search_result":
+                for res_item in getattr(step, "result", None) or []:
+                    url = str(getattr(res_item, "url", "") or "").strip()
+                    title = str(getattr(res_item, "title", "") or "").strip()
+                    if url and url not in seen_urls:
+                        seen_urls.add(url)
+                        sources.append({"title": title or url, "url": url})
+        return parsed, sources
 
     async def _call_structured(
         self,
@@ -186,6 +264,8 @@ class CulinaryAIService:
         input_data: Any,
         schema_cls: type[BaseModel],
         per_model_timeout: float = 18.0,
+        use_google_search: bool = False,
+        return_sources: bool = False,
     ) -> Any:
         # Цепочка фолбэков: при 503/таймауте быстро переключаемся на следующую модель
         candidates: list[str] = []
@@ -200,13 +280,14 @@ class CulinaryAIService:
         started = time.perf_counter()
         for m in candidates:
             try:
-                result = await asyncio.wait_for(
+                result, sources = await asyncio.wait_for(
                     asyncio.to_thread(
                         self._call_single_model_sync,
                         model=m,
                         system_instruction=system_instruction,
                         input_data=input_data,
                         schema_cls=schema_cls,
+                        use_google_search=use_google_search,
                     ),
                     timeout=per_model_timeout,
                 )
@@ -216,7 +297,7 @@ class CulinaryAIService:
                     self._stats["total_latency_ms"] += elapsed_ms
                     self._stats["last_model"] = m
                     self._stats["last_error"] = None
-                return result
+                return (result, sources) if return_sources else result
             except Exception as exc:
                 last_err = exc
                 logger.warning("Gemini model %s failed (%s), switching to next fallback", m, exc)
@@ -361,14 +442,16 @@ class CulinaryAIService:
         list_id: int | None = None,
     ) -> dict[str, Any]:
         sys_prompt = (
-            "Ты — точный OCR-парсер чеков супермаркетов Казахстана (Magnum, Small, Galmart, Kaspi, Arbuz и др.). "
-            "Распознай ВСЕ купленные товары с фотографии/скриншота чека. "
+            "Ты — точный OCR-парсер чеков супермаркетов и скриншотов корзин онлайн-доставки Казахстана "
+            "(Magnum, Magnum Go, Small, Galmart, Kaspi Магазин, Arbuz.kz, Wolt). "
+            "Распознай ВСЕ товарные позиции с фотографии бумажного чека ИЛИ скриншота корзины/заказа. "
             "Для каждой позиции: "
-            "1) раскрой сокращения чека в понятное русское название (например 'МОЛ.ПРОСТОКВ.3.2% 930МЛ' -> 'Молоко Простоквашино 3.2%'), "
-            "2) выдели количество и единицу (для весовых товаров типа 0.456 кг укажи quantity=0.456, unit='кг' или в граммах), "
-            "3) в поле price укажи ИТОГОВУЮ стоимость именно этой строки чека с учётом скидки (в тенге, числом), "
-            "4) определи отдел супермаркета и is_packaged (true для заводской упаковки, false для развесных овощей/мяса). "
-            "Не включай строки итогов, НДС, оплаты картой и бонусов в items. Если пакет-майка стоит копейки — можешь пропустить или отнести в household."
+            "1) раскрой сокращения в понятное русское название с указанием фасовки, если она видна "
+            "(например 'МОЛ.ПРОСТОКВ.3.2% 930МЛ' -> 'Молоко Простоквашино 3.2% 930 мл'), "
+            "2) выдели количество и единицу (для весовых товаров типа 0.456 кг укажи quantity=0.456, unit='кг'), "
+            "3) в поле price укажи ИТОГОВУЮ стоимость именно этой строки с учётом скидки (в тенге, числом), "
+            "4) определи отдел супермаркета и is_packaged (true строго для заводской упаковки/фасовки, false для развесных овощей/фруктов/мяса). "
+            "Не включай строки итогов, доставки, НДС, оплаты картой и бонусов в items."
         )
         input_blocks = [
             {"type": "text", "text": "Разбери этот чек в структурированный JSON."},
@@ -442,3 +525,197 @@ class CulinaryAIService:
             "list_title": active_list["title"],
             "items": matched_lines,
         }
+
+    # --- Этап 2: Онлайн-сравнение цен фасованных товаров и акции Magnum.kz (Алматы) ---
+
+    async def compare_online_prices(
+        self,
+        *,
+        product_name: str,
+        note: str = "",
+        catalog_id: int | None = None,
+        force_refresh: bool = False,
+        city: str = "Алматы",
+    ) -> dict[str, Any]:
+        clean = product_name.strip()
+        card = self.db.get_catalog_entry(catalog_id) if catalog_id else self.db.find_catalog_entry(clean)
+        display_name = card["display_name"] if card else clean
+        full_query = f"{display_name} {note or (card['default_note'] if card else '')}".strip()
+        cache_key = f"compare:{normalize_name(full_query)}"
+
+        if not force_refresh:
+            cached = self.db.get_online_cache(cache_key, ttl_hours=12)
+            if cached:
+                with self._stats_lock:
+                    self._stats["cache_hits"] += 1
+                return cached
+
+        sys_prompt = (
+            f"Ты — эксперт по выгодному шопингу в городе {city} (Казахстан). "
+            "Используй Google Search, чтобы найти АКТУАЛЬНЫЕ цены именно на ФАСОВАННЫЙ товар в заводской упаковке "
+            "в открытых онлайн-витринах Казахстана: Magnum (magnum.kz / Magnum в Kaspi Магазин), Kaspi Магазин (kaspi.kz), "
+            "Arbuz.kz (arbuz.kz), Small (small.kz), Galmart. "
+            "ВАЖНО: сравнивай только сопоставимые заводские фасовки (обязательно указывай точный объём/вес упаковки в pack_size_text: "
+            "'930 мл', '1 л', '180 г', '450 г', '1 кг' и т.п.). Не выдумывай цены — опирайся на результаты поиска, "
+            "указывай реальные цены в тенге (₸) и отмечайте акции (is_promo=true, old_price)."
+        )
+        prompt = (
+            f"Найди и сравни актуальные онлайн-цены в Алматы на фасованный товар: «{full_query}».\n"
+            "Проверь Magnum (и Magnum на Kaspi), Kaspi Магазин, Arbuz.kz, Small.\n"
+            "Верни 3-7 реальных предложений с точным весом/объёмом упаковки и ценой в тенге."
+        )
+        res, sources = await self._call_structured(
+            primary_model=self.settings.gemini_smart_model,
+            system_instruction=sys_prompt,
+            input_data=prompt,
+            schema_cls=OnlinePriceComparison,
+            per_model_timeout=28.0,
+            use_google_search=True,
+            return_sources=True,
+        )
+
+        offers_out: list[dict[str, Any]] = []
+        for off in res.offers:
+            price_f = float(off.price or 0)
+            if price_f <= 0:
+                continue
+            calc = compute_offer_unit_price(
+                price=price_f,
+                pack_size_text=off.pack_size_text,
+                product_title=off.product_title,
+                currency=self.settings.currency,
+            )
+            old_p = float(off.old_price) if (off.old_price and float(off.old_price) > price_f) else None
+            discount_pct = round((1.0 - price_f / old_p) * 100) if old_p else None
+            offers_out.append(
+                {
+                    "store": off.store.strip() or "Магазин",
+                    "product_title": off.product_title.strip(),
+                    "pack_size_text": off.pack_size_text.strip(),
+                    "price": int(price_f) if price_f.is_integer() else round(price_f, 2),
+                    "old_price": (int(old_p) if old_p.is_integer() else round(old_p, 2)) if old_p else None,
+                    "discount_pct": discount_pct,
+                    "is_promo": bool(off.is_promo or old_p is not None),
+                    "unit_price": calc["unit_price"],
+                    "base_kind": calc["base_kind"],
+                    "base_label": calc["base_label"],
+                    "shrinkflation_note": calc["shrinkflation_note"],
+                    "url": off.url.strip(),
+                    "notes": off.notes.strip(),
+                }
+            )
+
+        # Сортируем от самой выгодной честной цены за единицу (при равных — по цене упаковки)
+        offers_out.sort(
+            key=lambda o: (
+                0 if o["unit_price"] is not None else 1,
+                float(o["unit_price"] or 1e12),
+                float(o["price"]),
+            )
+        )
+
+        payload = {
+            "product": display_name,
+            "query": full_query,
+            "city": city,
+            "currency": self.settings.currency,
+            "your_last_price": card["last_price"] if card else None,
+            "best_deal_summary": res.best_deal_summary,
+            "offers": offers_out,
+            "links": build_store_links(full_query),
+            "sources": sources[:6],
+            "cached": False,
+        }
+        self.db.set_online_cache(cache_key, payload)
+        return payload
+
+    async def check_magnum_promos(
+        self,
+        *,
+        items: list[str],
+        force_refresh: bool = False,
+        city: str = "Алматы",
+    ) -> dict[str, Any]:
+        # Оставляем уникальные фасованные/супермаркетные позиции (до 12 штук за 1 проход)
+        cleaned: list[str] = []
+        seen: set[str] = set()
+        for raw in items:
+            s = raw.strip()
+            norm = normalize_name(s)
+            if not norm or norm in seen:
+                continue
+            seen.add(norm)
+            cleaned.append(s)
+            if len(cleaned) >= 12:
+                break
+
+        if not cleaned:
+            return {
+                "city": city,
+                "currency": self.settings.currency,
+                "checked_items": [],
+                "summary": "В списке пока нет фасованных товаров для проверки акций Magnum.",
+                "promos": [],
+                "catalog_url": "https://magnum.kz/catalog?city=almaty",
+                "sources": [],
+                "cached": False,
+            }
+
+        cache_key = "magnum_promos:" + ",".join(sorted(normalize_name(x) for x in cleaned))
+        if not force_refresh:
+            cached = self.db.get_online_cache(cache_key, ttl_hours=12)
+            if cached:
+                with self._stats_lock:
+                    self._stats["cache_hits"] += 1
+                return cached
+
+        sys_prompt = (
+            f"Ты — помощник по акциям сети супермаркетов Magnum (magnum.kz / Magnum Go / Magnum в Kaspi) в городе {city}, Казахстан. "
+            "Используй Google Search, чтобы найти текущие скидки, жёлтые ценники и акции каталога Magnum на указанные товары. "
+            "Указывай только реальные предложения из найденных результатов поиска (не выдумывай скидки, если их не найдено). "
+            "Приоритет — фасованные товары в заводской упаковке."
+        )
+        prompt = (
+            f"Проверь актуальные акции и скидки Magnum.kz ({city}) по этим товарам из нашего списка покупок:\n"
+            + "\n".join(f"- {x}" for x in cleaned)
+            + "\nВерни найденные акции с ценами в тенге и кратким советом по закупке."
+        )
+        res, sources = await self._call_structured(
+            primary_model=self.settings.gemini_smart_model,
+            system_instruction=sys_prompt,
+            input_data=prompt,
+            schema_cls=MagnumPromosResult,
+            per_model_timeout=28.0,
+            use_google_search=True,
+            return_sources=True,
+        )
+
+        promos_out = []
+        for p in res.promos:
+            pp = float(p.promo_price) if (p.promo_price is not None and float(p.promo_price) > 0) else None
+            op = float(p.old_price) if (p.old_price is not None and float(p.old_price) > 0) else None
+            promos_out.append(
+                {
+                    "item_name": p.item_name.strip(),
+                    "promo_title": p.promo_title.strip(),
+                    "promo_price": (int(pp) if pp.is_integer() else round(pp, 2)) if pp else None,
+                    "old_price": (int(op) if op.is_integer() else round(op, 2)) if op else None,
+                    "discount_text": p.discount_text.strip(),
+                    "valid_until": p.valid_until.strip(),
+                    "source_url": p.source_url.strip(),
+                    "links": build_store_links(p.promo_title.strip() or p.item_name.strip()),
+                }
+            )
+
+        payload = {
+            "city": city,
+            "currency": self.settings.currency,
+            "checked_items": cleaned,
+            "summary": res.summary,
+            "promos": promos_out,
+            "catalog_url": "https://magnum.kz/catalog?city=almaty",
+            "sources": sources[:6],
+            "cached": False,
+        }
+        self.db.set_online_cache(cache_key, payload)
+        return payload

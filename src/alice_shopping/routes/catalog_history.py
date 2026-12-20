@@ -86,6 +86,7 @@ def update_history(request: Request, entry_id: int, body: UpdateHistoryBody) -> 
         quantity=body.quantity,
         unit=body.unit,
         note=body.note,
+        store=body.store,
     )
     if not updated:
         raise HTTPException(status_code=404, detail="History entry not found")

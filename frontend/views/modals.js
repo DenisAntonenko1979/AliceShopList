@@ -14,8 +14,8 @@ function renderModals(card, ctx) {
                 card._receiptScanning
                   ? `<div class="empty-state" style="border:none;padding:24px 8px">
                       <div class="empty-icon">🧾</div>
-                      <div class="empty-title">Gemini читает позиции и цены с чека...</div>
-                      <div class="empty-sub">Обычно занимает 4–8 секунд</div>
+                      <div class="empty-title">Gemini читает чек или скриншот корзины...</div>
+                      <div class="empty-sub">Поддерживаются чеки Magnum/Small и скриншоты Magnum Go, Kaspi, Arbuz, Wolt (4–8 сек)</div>
                     </div>`
                   : `
                     <div class="macro-row">
@@ -30,7 +30,11 @@ function renderModals(card, ctx) {
                         <div class="rcpt-row">
                           <input type="checkbox" data-rcpt-chk="${idx}" ${it.include ? "checked" : ""} />
                           <div class="rcpt-main">
-                            <div class="rcpt-name">${escapeHtml(it.clean_name)} <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span></div>
+                            <div class="rcpt-name">
+                              ${escapeHtml(it.clean_name)}
+                              <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span>
+                              ${it.is_packaged ? `<span class="store-badge">📦 фасовка</span>` : ""}
+                            </div>
                             ${
                               it.matched_item_name
                                 ? `<div class="rcpt-match">🔗 Совпало со списком: ${escapeHtml(it.matched_item_name)}</div>`
@@ -176,6 +180,16 @@ function renderModals(card, ctx) {
                 />
               </label>
             </div>
+            <label class="field">
+              <span>Магазин (для сравнения цен по сетям)</span>
+              <input name="store" type="text" placeholder="Например: Magnum, Small, Arbuz..." value="${escapeHtml(card._lastUsedStore || "")}" />
+              <div class="store-chips">
+                ${KNOWN_STORES.map(
+                  (st) =>
+                    `<button type="button" class="store-chip ${card._lastUsedStore === st ? "active" : ""}" data-store-chip="buy:${escapeHtml(st)}">${escapeHtml(st)}</button>`
+                ).join("")}
+              </div>
+            </label>
             ${
               card._buyingItem.last_price !== null && card._buyingItem.last_price !== undefined
                 ? `<div class="modal-hint">💡 Подставлена прошлая цена (${escapeHtml(formatMoney(card._buyingItem.last_price, currency))}) — можно сразу нажать «Куплено» или поправить.</div>`
@@ -237,8 +251,18 @@ function renderModals(card, ctx) {
               <input name="price" type="text" inputmode="decimal" placeholder="Например: 1850" value="${card._editingHistoryEntry.price !== null && card._editingHistoryEntry.price !== undefined ? escapeHtml(card._editingHistoryEntry.price) : ""}" autofocus />
             </label>
             <label class="field">
-              <span>Заметка (магазин, бренд)</span>
-              <input name="note" type="text" placeholder="Например: Magnum, акция" value="${escapeHtml(card._editingHistoryEntry.note || "")}" />
+              <span>Магазин</span>
+              <input name="store" type="text" placeholder="Magnum, Small, Kaspi, Arbuz..." value="${escapeHtml(card._editingHistoryEntry.store || "")}" />
+              <div class="store-chips">
+                ${KNOWN_STORES.map(
+                  (st) =>
+                    `<button type="button" class="store-chip ${card._editingHistoryEntry.store === st ? "active" : ""}" data-store-chip="hist:${escapeHtml(st)}">${escapeHtml(st)}</button>`
+                ).join("")}
+              </div>
+            </label>
+            <label class="field">
+              <span>Заметка (бренд, акция)</span>
+              <input name="note" type="text" placeholder="Например: акция, 3.2%" value="${escapeHtml(card._editingHistoryEntry.note || "")}" />
             </label>
             <div class="modal-hint">Оставьте цену пустой, чтобы очистить сумму.</div>
             <div class="modal-actions">
@@ -312,6 +336,85 @@ function renderModals(card, ctx) {
       </div>`
     : "";
 
+  const compareModalHtml =
+    card._priceCompareLoading || card._priceCompareResult
+      ? `<div id="compare-modal-backdrop" class="modal-backdrop">
+          <div class="modal" style="max-width:540px;max-height:88vh;display:flex;flex-direction:column">
+            <div class="modal-header">
+              <span>🔍 ${card._priceCompareLoading ? "Ищу цены в Алматы..." : `Где дешевле: ${escapeHtml(card._priceCompareResult.product)}`}</span>
+              ${!card._priceCompareLoading ? `<button id="compare-modal-close" class="icon-btn" type="button">✕</button>` : ""}
+            </div>
+            <div class="modal-body" style="overflow-y:auto">
+              ${
+                card._priceCompareLoading
+                  ? `<div class="empty-state" style="border:none;padding:24px 8px">
+                      <div class="empty-icon">🔍</div>
+                      <div class="empty-title">Проверяю Magnum, Kaspi, Arbuz.kz и Small...</div>
+                      <div class="empty-sub">Сравниваю актуальные цены и пересчитываю в ₸/кг и ₸/л</div>
+                    </div>`
+                  : `
+                    <div class="macro-row">
+                      ${
+                        card._priceCompareResult.your_last_price !== null && card._priceCompareResult.your_last_price !== undefined
+                          ? `<span class="macro-pill">🏠 Ваша прошлая цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
+                          : ""
+                      }
+                      ${card._priceCompareResult.cached ? `<span class="who-tag">⚡ из кеша (12ч)</span>` : ""}
+                    </div>
+                    ${card._priceCompareResult.best_deal_summary ? `<div class="menu-desc">${escapeHtml(card._priceCompareResult.best_deal_summary)}</div>` : ""}
+                    ${
+                      (card._priceCompareResult.offers || []).length
+                        ? `<div class="ing-list">
+                            ${card._priceCompareResult.offers
+                              .map(
+                                (off, idx) => `
+                              <div class="offer-row ${idx === 0 ? "is-best" : ""}">
+                                <div class="offer-head">
+                                  <div>
+                                    <div style="font-size:13px;font-weight:700">
+                                      ${idx === 0 ? "🏆 " : "🏪 "}${escapeHtml(off.store)}
+                                      ${off.is_promo ? `<span class="promo-badge">🔥 Акция${off.discount_pct ? ` -${off.discount_pct}%` : ""}</span>` : ""}
+                                    </div>
+                                    <div style="font-size:13px">${escapeHtml(off.product_title)}</div>
+                                    <div class="who-tag">
+                                      ${off.pack_size_text ? `📦 ${escapeHtml(off.pack_size_text)}` : ""}
+                                      ${off.notes ? ` · ${escapeHtml(off.notes)}` : ""}
+                                    </div>
+                                  </div>
+                                  <div class="deal-price-col">
+                                    <div>
+                                      ${off.old_price ? `<span class="old-price">${escapeHtml(formatMoney(off.old_price, currency))}</span>` : ""}
+                                      <span class="deal-price-big">${escapeHtml(formatMoney(off.price, currency))}</span>
+                                    </div>
+                                    ${off.unit_price ? `<div class="deal-sub-nums"><b>${escapeHtml(Number(off.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(off.base_label)}</b></div>` : ""}
+                                  </div>
+                                </div>
+                                ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
+                                ${off.url ? `<div><a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть предложение ↗</a></div>` : ""}
+                              </div>
+                            `
+                              )
+                              .join("")}
+                          </div>`
+                        : `<div class="empty-state" style="padding:18px"><div class="empty-sub">Точных онлайн-цен в поиске не нашлось — откройте витрины напрямую ниже.</div></div>`
+                    }
+                    <div class="section-label" style="margin-top:4px">Открыть поиск напрямую (Алматы):</div>
+                    <div class="store-links">
+                      ${(card._priceCompareResult.links || buildStoreLinksLocal(card._priceCompareResult.query))
+                        .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
+                        .join("")}
+                    </div>
+                    <div class="modal-actions">
+                      <button id="btn-refresh-compare" class="btn-ghost" type="button">🔄 Свежий поиск</button>
+                      <button id="btn-close-compare-ok" class="btn-primary" type="button">Готово</button>
+                    </div>
+                  `
+              }
+            </div>
+          </div>
+        </div>`
+      : "";
+
   return `
     ${modalHtml}
     ${buyModalHtml}
@@ -320,5 +423,6 @@ function renderModals(card, ctx) {
     ${catModalHtml}
     ${mergeModalHtml}
     ${receiptModalHtml}
+    ${compareModalHtml}
   `;
 }

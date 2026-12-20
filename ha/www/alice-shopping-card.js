@@ -5,7 +5,8 @@
   "use strict";
 
 // ==================== frontend/utils.js ====================
-const CARD_VERSION = "2.0.0";
+const CARD_VERSION = "2.1.0";
+const KNOWN_STORES = ["Magnum", "Small", "Galmart", "Arbuz", "Kaspi", "Metro"];
 
 function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {
   return new Promise((resolve, reject) => {
@@ -92,6 +93,43 @@ function stepForUnit(unit, currentQty) {
     return 0.5;
   }
   return 1;
+}
+
+function buildStoreLinksLocal(query) {
+  const clean = (query || "").trim();
+  const q = encodeURIComponent(clean);
+  const qMag = encodeURIComponent(clean ? `Magnum ${clean}` : "");
+  return [
+    { id: "magnum", name: "Magnum", emoji: "🔴", url: clean ? `https://kaspi.kz/shop/search/?text=${qMag}` : "https://magnum.kz/catalog?city=almaty" },
+    { id: "kaspi", name: "Kaspi", emoji: "🛒", url: clean ? `https://kaspi.kz/shop/search/?text=${q}` : "https://kaspi.kz/shop/" },
+    { id: "arbuz", name: "Arbuz.kz", emoji: "🍉", url: clean ? `https://arbuz.kz/ru/almaty/search?q=${q}` : "https://arbuz.kz/ru/almaty" },
+    { id: "small", name: "Small", emoji: "🟢", url: clean ? `https://small.kz/ru/almaty/catalog?q=${q}` : "https://small.kz/ru/almaty" },
+  ];
+}
+
+function renderMiniSparkline(points) {
+  if (!points || points.length < 2) return "";
+  const vals = points.map((p) => Number(p.unit_price)).filter((n) => Number.isFinite(n) && n > 0);
+  if (vals.length < 2) return "";
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = max - min || 1;
+  const w = 104;
+  const h = 26;
+  const pad = 3;
+  const coords = vals.map((v, i) => {
+    const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((v - min) / span) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const last = vals[vals.length - 1];
+  const prev = vals[vals.length - 2];
+  const stroke = last <= prev ? "#2e7d32" : "#e53935";
+  const lastPair = coords[coords.length - 1].split(",");
+  return `<svg class="spark-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-label="Динамика цены">
+    <polyline fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(" ")}" />
+    <circle cx="${lastPair[0]}" cy="${lastPair[1]}" r="2.8" fill="${stroke}" />
+  </svg>`;
 }
 
 // ==================== frontend/styles.js ====================
@@ -945,6 +983,174 @@ const CARD_STYLES = `
     text-align: left;
   }
   .suggest-item:last-child { border-bottom: none; }
+  .deal-card {
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .deal-card:last-child { border-bottom: none; }
+  .deal-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .deal-price-col {
+    text-align: right;
+    flex-shrink: 0;
+  }
+  .deal-price-big {
+    font-size: 16px;
+    font-weight: 800;
+    color: var(--primary-color, #0288d1);
+    white-space: nowrap;
+  }
+  .deal-sub-nums {
+    font-size: 11px;
+    color: var(--secondary-text-color, #757575);
+    white-space: nowrap;
+  }
+  .trend-pill {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .trend-pill.good {
+    background: rgba(67, 160, 71, 0.14);
+    color: #2e7d32;
+  }
+  .trend-pill.bad {
+    background: rgba(229, 57, 53, 0.13);
+    color: #c62828;
+  }
+  .shrink-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 8px;
+    background: rgba(255, 152, 0, 0.15);
+    color: #e65100;
+    display: inline-block;
+  }
+  .store-badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 7px;
+    background: rgba(128, 128, 128, 0.12);
+    color: var(--primary-text-color, #333);
+  }
+  .deal-actions-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .store-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .store-link-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 11px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+  .store-link-btn:hover {
+    border-color: var(--primary-color, #03a9f4);
+  }
+  .btn-online-compare {
+    border: 1px solid var(--primary-color, #03a9f4);
+    background: rgba(3, 169, 244, 0.09);
+    color: var(--primary-color, #0288d1);
+    padding: 5px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .spark-svg {
+    display: block;
+    margin-left: auto;
+    margin-top: 2px;
+  }
+  .offer-row {
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.2));
+    border-radius: 12px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: var(--primary-background-color, #fafafa);
+  }
+  .offer-row.is-best {
+    border-color: rgba(67, 160, 71, 0.55);
+    background: rgba(67, 160, 71, 0.06);
+  }
+  .offer-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .old-price {
+    text-decoration: line-through;
+    color: var(--secondary-text-color, #888);
+    font-size: 12px;
+    margin-right: 5px;
+  }
+  .promo-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 7px;
+    background: rgba(229, 57, 53, 0.14);
+    color: #d32f2f;
+  }
+  .promo-card {
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--divider-color, rgba(128,128,128,0.14));
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .promo-card:last-child { border-bottom: none; }
+  .store-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 4px;
+  }
+  .store-chip {
+    padding: 4px 9px;
+    border-radius: 8px;
+    border: 1px solid var(--divider-color, rgba(128,128,128,0.28));
+    background: var(--primary-background-color, #f5f5f5);
+    color: var(--primary-text-color, #212121);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .store-chip.active {
+    background: var(--primary-color, #03a9f4);
+    color: #fff;
+    border-color: var(--primary-color, #03a9f4);
+  }
 `;
 
 // ==================== frontend/views/list_view.js ====================
@@ -1413,9 +1619,207 @@ function renderHistoryTab(card, ctx) {
   const histSubBar = `
     <div class="period-pills" style="margin-bottom:12px">
       <button class="period-pill ${card._historySubTab === "analytics" ? "active" : ""}" data-hist-sub="analytics">📈 Расходы и чеки</button>
-      <button class="period-pill ${card._historySubTab === "catalog" ? "active" : ""}" data-hist-sub="catalog">📦 Карточки продуктов (${allCatalog.length})</button>
+      <button class="period-pill ${card._historySubTab === "deals" ? "active" : ""}" data-hist-sub="deals">🏷️ Выгода и онлайн</button>
+      <button class="period-pill ${card._historySubTab === "catalog" ? "active" : ""}" data-hist-sub="catalog">📦 Карточки (${allCatalog.length})</button>
     </div>
   `;
+
+  if (card._historySubTab === "deals") {
+    const pkg = card._packagedAnalytics;
+    const promos = card._magnumPromos;
+
+    const magnumBox = `
+      <section class="cat-group">
+        <div class="cat-header">
+          <span class="cat-title">🔴 Акции Magnum.kz (Алматы)</span>
+          <a class="store-link-btn" href="https://magnum.kz/catalog?city=almaty" target="_blank" rel="noopener">Каталог ↗</a>
+        </div>
+        <div class="menu-body">
+          <div class="menu-desc">
+            Проверяем актуальные скидки и жёлтые ценники Magnum по фасованным товарам из вашего активного списка и частых покупок.
+          </div>
+          <div class="menu-actions" style="margin-bottom:${promos ? "10px" : "0"}">
+            <button id="btn-check-magnum-promos" class="btn-primary" type="button" ${card._magnumPromosLoading ? "disabled" : ""}>
+              ${card._magnumPromosLoading ? "⏳ Ищу акции Magnum..." : "🏷️ Проверить акции Magnum"}
+            </button>
+            ${
+              promos
+                ? `<button id="btn-refresh-magnum-promos" class="btn-ghost" type="button" ${card._magnumPromosLoading ? "disabled" : ""}>🔄 Свежий поиск</button>`
+                : ""
+            }
+          </div>
+          ${
+            promos
+              ? `
+                <div class="macro-row">
+                  <span class="macro-pill">${escapeHtml(promos.summary || "Готово")}</span>
+                  ${promos.cached ? `<span class="who-tag">⚡ из кеша (12ч)</span>` : ""}
+                </div>
+                ${
+                  (promos.promos || []).length
+                    ? `<div class="item-list" style="border:1px solid var(--divider-color, rgba(128,128,128,0.16));border-radius:12px;overflow:hidden">
+                        ${promos.promos
+                          .map(
+                            (pr) => `
+                          <div class="promo-card">
+                            <div class="offer-head">
+                              <div>
+                                <div class="item-name" style="font-size:14px">${escapeHtml(pr.promo_title || pr.item_name)}</div>
+                                <div class="who-tag">Для позиции: ${escapeHtml(pr.item_name)}${pr.valid_until ? ` · до ${escapeHtml(pr.valid_until)}` : ""}</div>
+                              </div>
+                              <div class="deal-price-col">
+                                ${pr.old_price ? `<span class="old-price">${escapeHtml(formatMoney(pr.old_price, currency))}</span>` : ""}
+                                ${pr.promo_price ? `<span class="deal-price-big">${escapeHtml(formatMoney(pr.promo_price, currency))}</span>` : ""}
+                                ${pr.discount_text ? `<div><span class="promo-badge">${escapeHtml(pr.discount_text)}</span></div>` : ""}
+                              </div>
+                            </div>
+                            <div class="store-links">
+                              ${pr.source_url ? `<a class="store-link-btn" href="${escapeHtml(pr.source_url)}" target="_blank" rel="noopener">🔗 Источник ↗</a>` : ""}
+                              ${(pr.links || [])
+                                .slice(0, 3)
+                                .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
+                                .join("")}
+                            </div>
+                          </div>
+                        `
+                          )
+                          .join("")}
+                      </div>`
+                    : `<div class="voice-hint">По текущим позициям явных скидок в поиске не найдено — загляните в каталог Magnum ↗.</div>`
+                }
+              `
+              : ""
+          }
+        </div>
+      </section>
+    `;
+
+    if (card._packagedLoading && !pkg) {
+      return `${histSubBar}${magnumBox}<div class="empty-state"><div class="empty-title">⏳ Считаю цены за кг / литр...</div></div>`;
+    }
+
+    const products = pkg?.products || [];
+    const candidates = pkg?.candidates || [];
+
+    const kpiPack = pkg
+      ? `<div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-val">${pkg.packaged_count}</div>
+            <div class="kpi-lbl">📦 Фасованных товаров</div>
+          </div>
+          <div class="kpi-card accent">
+            <div class="kpi-val">${pkg.priced_packaged_count}</div>
+            <div class="kpi-lbl">С ценой за ед.</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-val">${pkg.shrinkflation_alerts}</div>
+            <div class="kpi-lbl">⚠️ Шринкфляция</div>
+          </div>
+        </div>`
+      : "";
+
+    const productsHtml = products.length
+      ? `<section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">⚖️ Честная цена за единицу (только 📦 заводская фасовка)</span>
+            <span class="cat-badge">${products.length}</span>
+          </div>
+          <div>
+            ${products
+              .map((p) => {
+                const meta = cats.find((x) => x.id === p.category) || { emoji: "📦" };
+                const trendBadge =
+                  p.trend_pct <= -3
+                    ? `<span class="trend-pill good">↓ ${Math.abs(p.trend_pct)}% выгоднее</span>`
+                    : p.trend_pct >= 3
+                    ? `<span class="trend-pill bad">↑ +${p.trend_pct}% дороже</span>`
+                    : "";
+                const storesHtml = (p.stores || []).length
+                  ? `<div class="item-meta">
+                      ${p.stores
+                        .map(
+                          (st, idx) =>
+                            `<span class="store-badge">${idx === 0 && p.stores.length > 1 ? "🏆 " : "🏪 "}${escapeHtml(st.store)}: ${escapeHtml(formatQtyNum(st.avg_unit_price))} ${escapeHtml(p.base_label)}</span>`
+                        )
+                        .join("")}
+                    </div>`
+                  : "";
+                return `
+                  <div class="deal-card">
+                    <div class="deal-top">
+                      <div class="item-main" data-edit-cat="${p.catalog_id}">
+                        <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(p.display_name)}</div>
+                        <div class="item-meta">
+                          <span class="note-pill">${escapeHtml(formatQtyNum(p.default_qty))} ${escapeHtml(p.default_unit)}</span>
+                          ${p.default_note ? `<span class="who-tag">${escapeHtml(p.default_note)}</span>` : ""}
+                          ${trendBadge}
+                        </div>
+                      </div>
+                      <div class="deal-price-col">
+                        <div class="deal-price-big">
+                          ${p.last_unit_price !== null ? `${escapeHtml(Number(p.last_unit_price).toLocaleString("ru-RU"))} ${escapeHtml(p.base_label)}` : "нет цены"}
+                        </div>
+                        ${
+                          p.min_unit_price !== null && p.max_unit_price !== null && p.min_unit_price !== p.max_unit_price
+                            ? `<div class="deal-sub-nums">мин ${escapeHtml(Number(p.min_unit_price).toLocaleString("ru-RU"))} · макс ${escapeHtml(Number(p.max_unit_price).toLocaleString("ru-RU"))}</div>`
+                            : p.last_price !== null
+                            ? `<div class="deal-sub-nums">уп. ${escapeHtml(formatMoney(p.last_price, currency))}</div>`
+                            : ""
+                        }
+                        ${renderMiniSparkline(p.points)}
+                      </div>
+                    </div>
+                    ${p.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(p.shrinkflation_note)}</span></div>` : ""}
+                    ${storesHtml}
+                    <div class="deal-actions-row">
+                      <div class="store-links">
+                        ${(p.links || [])
+                          .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
+                          .join("")}
+                      </div>
+                      <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id}" data-compare-name="${escapeHtml(p.display_name)}" data-compare-note="${escapeHtml(p.default_note || "")}">
+                        🔍 Где дешевле?
+                      </button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </section>`
+      : `<div class="empty-state">
+          <div class="empty-icon">📦</div>
+          <div class="empty-title">Пока нет товаров с отметкой «📦 Заводская фасовка»</div>
+          <div class="empty-sub">Отметьте нужные фасованные товары ниже в 1 тап (рынок/базар не включаем, чтобы сравнение было честным) — или отсканируйте чек Magnum!</div>
+        </div>`;
+
+    const candHtml = candidates.length
+      ? `<section class="cat-group">
+          <div class="cat-header">
+            <span class="cat-title">⚡ Добавить в сравнение (отметить как 📦 фасовку)</span>
+            <span class="cat-badge">${candidates.length}</span>
+          </div>
+          <div class="item-list">
+            ${candidates
+              .map((c) => {
+                const meta = cats.find((x) => x.id === c.category) || { emoji: "📦" };
+                return `
+                  <div class="item-row">
+                    <div class="item-main">
+                      <div class="item-name" style="font-size:14px">${escapeHtml(meta.emoji)} ${escapeHtml(c.display_name)}</div>
+                      <div class="who-tag">${escapeHtml(formatQtyNum(c.default_qty))} ${escapeHtml(c.default_unit)}${c.last_price ? ` · ${escapeHtml(formatMoney(c.last_price, currency))}` : ""}</div>
+                    </div>
+                    <button class="btn-ghost" type="button" data-mark-packaged="${c.catalog_id}">+ 📦 Фасовка</button>
+                  </div>
+                `;
+              })
+              .join("")}
+          </div>
+        </section>`
+      : "";
+
+    return `${histSubBar}${magnumBox}${kpiPack}${productsHtml}${candHtml}`;
+  }
 
   if (card._historySubTab === "catalog") {
     const q = (card._catalogSearch || "").trim().toLowerCase().replace(/ё/g, "е");
@@ -1455,6 +1859,11 @@ function renderHistoryTab(card, ctx) {
                             ${(c.aliases || []).length ? `<span class="who-tag">≈ ${escapeHtml(c.aliases.join(", "))}</span>` : ""}
                           </div>
                         </div>
+                        ${
+                          c.is_packaged
+                            ? `<button class="btn-ghost" data-compare-cat="${c.id}" data-compare-name="${escapeHtml(c.display_name)}" data-compare-note="${escapeHtml(c.default_note || "")}" title="Где дешевле в Алматы?">🔍</button>`
+                            : ""
+                        }
                         <button class="btn-ghost" data-merge-cat="${c.id}" title="Объединить дубликат с другой карточкой">🔗</button>
                         <button class="btn-ghost" data-edit-cat="${c.id}" title="Редактировать карточку">✏️</button>
                       </div>
@@ -1607,6 +2016,7 @@ function renderHistoryTab(card, ctx) {
                     <div class="item-main">
                       <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(e.name)} <span class="hist-qty">${escapeHtml(formatQtyNum(e.quantity))} ${escapeHtml(e.unit)}</span></div>
                       <div class="item-meta">
+                        ${e.store ? `<span class="store-badge">🏪 ${escapeHtml(e.store)}</span>` : ""}
                         ${e.note ? `<span class="note-pill">${escapeHtml(e.note)}</span>` : ""}
                         <span class="who-tag">${escapeHtml(formatLocalTime(e.bought_at))} · ${srcIcon}</span>
                       </div>
@@ -1691,8 +2101,8 @@ function renderModals(card, ctx) {
                 card._receiptScanning
                   ? `<div class="empty-state" style="border:none;padding:24px 8px">
                       <div class="empty-icon">🧾</div>
-                      <div class="empty-title">Gemini читает позиции и цены с чека...</div>
-                      <div class="empty-sub">Обычно занимает 4–8 секунд</div>
+                      <div class="empty-title">Gemini читает чек или скриншот корзины...</div>
+                      <div class="empty-sub">Поддерживаются чеки Magnum/Small и скриншоты Magnum Go, Kaspi, Arbuz, Wolt (4–8 сек)</div>
                     </div>`
                   : `
                     <div class="macro-row">
@@ -1707,7 +2117,11 @@ function renderModals(card, ctx) {
                         <div class="rcpt-row">
                           <input type="checkbox" data-rcpt-chk="${idx}" ${it.include ? "checked" : ""} />
                           <div class="rcpt-main">
-                            <div class="rcpt-name">${escapeHtml(it.clean_name)} <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span></div>
+                            <div class="rcpt-name">
+                              ${escapeHtml(it.clean_name)}
+                              <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span>
+                              ${it.is_packaged ? `<span class="store-badge">📦 фасовка</span>` : ""}
+                            </div>
                             ${
                               it.matched_item_name
                                 ? `<div class="rcpt-match">🔗 Совпало со списком: ${escapeHtml(it.matched_item_name)}</div>`
@@ -1853,6 +2267,16 @@ function renderModals(card, ctx) {
                 />
               </label>
             </div>
+            <label class="field">
+              <span>Магазин (для сравнения цен по сетям)</span>
+              <input name="store" type="text" placeholder="Например: Magnum, Small, Arbuz..." value="${escapeHtml(card._lastUsedStore || "")}" />
+              <div class="store-chips">
+                ${KNOWN_STORES.map(
+                  (st) =>
+                    `<button type="button" class="store-chip ${card._lastUsedStore === st ? "active" : ""}" data-store-chip="buy:${escapeHtml(st)}">${escapeHtml(st)}</button>`
+                ).join("")}
+              </div>
+            </label>
             ${
               card._buyingItem.last_price !== null && card._buyingItem.last_price !== undefined
                 ? `<div class="modal-hint">💡 Подставлена прошлая цена (${escapeHtml(formatMoney(card._buyingItem.last_price, currency))}) — можно сразу нажать «Куплено» или поправить.</div>`
@@ -1914,8 +2338,18 @@ function renderModals(card, ctx) {
               <input name="price" type="text" inputmode="decimal" placeholder="Например: 1850" value="${card._editingHistoryEntry.price !== null && card._editingHistoryEntry.price !== undefined ? escapeHtml(card._editingHistoryEntry.price) : ""}" autofocus />
             </label>
             <label class="field">
-              <span>Заметка (магазин, бренд)</span>
-              <input name="note" type="text" placeholder="Например: Magnum, акция" value="${escapeHtml(card._editingHistoryEntry.note || "")}" />
+              <span>Магазин</span>
+              <input name="store" type="text" placeholder="Magnum, Small, Kaspi, Arbuz..." value="${escapeHtml(card._editingHistoryEntry.store || "")}" />
+              <div class="store-chips">
+                ${KNOWN_STORES.map(
+                  (st) =>
+                    `<button type="button" class="store-chip ${card._editingHistoryEntry.store === st ? "active" : ""}" data-store-chip="hist:${escapeHtml(st)}">${escapeHtml(st)}</button>`
+                ).join("")}
+              </div>
+            </label>
+            <label class="field">
+              <span>Заметка (бренд, акция)</span>
+              <input name="note" type="text" placeholder="Например: акция, 3.2%" value="${escapeHtml(card._editingHistoryEntry.note || "")}" />
             </label>
             <div class="modal-hint">Оставьте цену пустой, чтобы очистить сумму.</div>
             <div class="modal-actions">
@@ -1989,6 +2423,85 @@ function renderModals(card, ctx) {
       </div>`
     : "";
 
+  const compareModalHtml =
+    card._priceCompareLoading || card._priceCompareResult
+      ? `<div id="compare-modal-backdrop" class="modal-backdrop">
+          <div class="modal" style="max-width:540px;max-height:88vh;display:flex;flex-direction:column">
+            <div class="modal-header">
+              <span>🔍 ${card._priceCompareLoading ? "Ищу цены в Алматы..." : `Где дешевле: ${escapeHtml(card._priceCompareResult.product)}`}</span>
+              ${!card._priceCompareLoading ? `<button id="compare-modal-close" class="icon-btn" type="button">✕</button>` : ""}
+            </div>
+            <div class="modal-body" style="overflow-y:auto">
+              ${
+                card._priceCompareLoading
+                  ? `<div class="empty-state" style="border:none;padding:24px 8px">
+                      <div class="empty-icon">🔍</div>
+                      <div class="empty-title">Проверяю Magnum, Kaspi, Arbuz.kz и Small...</div>
+                      <div class="empty-sub">Сравниваю актуальные цены и пересчитываю в ₸/кг и ₸/л</div>
+                    </div>`
+                  : `
+                    <div class="macro-row">
+                      ${
+                        card._priceCompareResult.your_last_price !== null && card._priceCompareResult.your_last_price !== undefined
+                          ? `<span class="macro-pill">🏠 Ваша прошлая цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
+                          : ""
+                      }
+                      ${card._priceCompareResult.cached ? `<span class="who-tag">⚡ из кеша (12ч)</span>` : ""}
+                    </div>
+                    ${card._priceCompareResult.best_deal_summary ? `<div class="menu-desc">${escapeHtml(card._priceCompareResult.best_deal_summary)}</div>` : ""}
+                    ${
+                      (card._priceCompareResult.offers || []).length
+                        ? `<div class="ing-list">
+                            ${card._priceCompareResult.offers
+                              .map(
+                                (off, idx) => `
+                              <div class="offer-row ${idx === 0 ? "is-best" : ""}">
+                                <div class="offer-head">
+                                  <div>
+                                    <div style="font-size:13px;font-weight:700">
+                                      ${idx === 0 ? "🏆 " : "🏪 "}${escapeHtml(off.store)}
+                                      ${off.is_promo ? `<span class="promo-badge">🔥 Акция${off.discount_pct ? ` -${off.discount_pct}%` : ""}</span>` : ""}
+                                    </div>
+                                    <div style="font-size:13px">${escapeHtml(off.product_title)}</div>
+                                    <div class="who-tag">
+                                      ${off.pack_size_text ? `📦 ${escapeHtml(off.pack_size_text)}` : ""}
+                                      ${off.notes ? ` · ${escapeHtml(off.notes)}` : ""}
+                                    </div>
+                                  </div>
+                                  <div class="deal-price-col">
+                                    <div>
+                                      ${off.old_price ? `<span class="old-price">${escapeHtml(formatMoney(off.old_price, currency))}</span>` : ""}
+                                      <span class="deal-price-big">${escapeHtml(formatMoney(off.price, currency))}</span>
+                                    </div>
+                                    ${off.unit_price ? `<div class="deal-sub-nums"><b>${escapeHtml(Number(off.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(off.base_label)}</b></div>` : ""}
+                                  </div>
+                                </div>
+                                ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
+                                ${off.url ? `<div><a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть предложение ↗</a></div>` : ""}
+                              </div>
+                            `
+                              )
+                              .join("")}
+                          </div>`
+                        : `<div class="empty-state" style="padding:18px"><div class="empty-sub">Точных онлайн-цен в поиске не нашлось — откройте витрины напрямую ниже.</div></div>`
+                    }
+                    <div class="section-label" style="margin-top:4px">Открыть поиск напрямую (Алматы):</div>
+                    <div class="store-links">
+                      ${(card._priceCompareResult.links || buildStoreLinksLocal(card._priceCompareResult.query))
+                        .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
+                        .join("")}
+                    </div>
+                    <div class="modal-actions">
+                      <button id="btn-refresh-compare" class="btn-ghost" type="button">🔄 Свежий поиск</button>
+                      <button id="btn-close-compare-ok" class="btn-primary" type="button">Готово</button>
+                    </div>
+                  `
+              }
+            </div>
+          </div>
+        </div>`
+      : "";
+
   return `
     ${modalHtml}
     ${buyModalHtml}
@@ -1997,6 +2510,7 @@ function renderModals(card, ctx) {
     ${catModalHtml}
     ${mergeModalHtml}
     ${receiptModalHtml}
+    ${compareModalHtml}
   `;
 }
 
@@ -2041,7 +2555,15 @@ class AliceShoppingCard extends HTMLElement {
     this._receiptResult = null;
     this._receiptApplying = false;
     this._historyDays = 30;
-    this._historySubTab = "analytics"; // "analytics" | "catalog"
+    this._historySubTab = "analytics"; // "analytics" | "deals" | "catalog"
+    this._packagedAnalytics = null;
+    this._packagedLoading = false;
+    this._magnumPromos = null;
+    this._magnumPromosLoading = false;
+    this._priceCompareLoading = false;
+    this._priceCompareResult = null;
+    this._priceCompareTarget = null;
+    this._lastUsedStore = "";
     this._catalogSearch = "";
     this._editingCatalog = null;
     this._mergingCatalog = null;
@@ -2267,6 +2789,11 @@ class AliceShoppingCard extends HTMLElement {
 
     const payload = { checked: true, quantity: qtyVal };
     if (priceVal !== null) payload.price = priceVal;
+    const storeVal = form?.querySelector('[name="store"]')?.value?.trim() || "";
+    if (storeVal) {
+      payload.store = storeVal;
+      this._lastUsedStore = storeVal;
+    }
 
     this._buyingItem = null;
     this._render();
@@ -2384,8 +2911,9 @@ class AliceShoppingCard extends HTMLElement {
     const form = ev.target;
     const raw = form.querySelector('[name="price"]').value.trim().replace(/\s+/g, "").replace(",", ".");
     const note = form.querySelector('[name="note"]').value.trim();
+    const store = form.querySelector('[name="store"]')?.value?.trim() ?? "";
     const id = this._editingHistoryEntry.id;
-    const body = raw === "" ? { clear_price: true, note } : { price: Math.max(0, parseFloat(raw) || 0), note };
+    const body = raw === "" ? { clear_price: true, note, store } : { price: Math.max(0, parseFloat(raw) || 0), note, store };
     this._editingHistoryEntry = null;
     this._render();
     try {
@@ -2425,6 +2953,72 @@ class AliceShoppingCard extends HTMLElement {
       this._showToast("CSV выгружен");
     } catch (err) {
       this._showToast("Ошибка экспорта CSV");
+    }
+  }
+
+  async _loadPackagedAnalytics(silent = false) {
+    if (!this._hass) return;
+    if (!silent) {
+      this._packagedLoading = true;
+      this._render();
+    }
+    try {
+      const days = this._historyDays === 0 ? 0 : Math.max(this._historyDays, 90);
+      this._packagedAnalytics = await this._api("GET", `analytics/packaged?days=${days}`);
+    } catch (err) {
+      this._showToast("Не удалось загрузить аналитику фасовок");
+    } finally {
+      this._packagedLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleMarkPackaged(catalogId) {
+    try {
+      await this._api("PATCH", `catalog/${catalogId}`, { is_packaged: true });
+      this._showToast("📦 Добавлено в сравнение фасованных товаров");
+      await this._loadState(true);
+      await this._loadPackagedAnalytics(true);
+    } catch (err) {
+      this._showToast("Не удалось обновить карточку");
+    }
+  }
+
+  async _handleCheckMagnumPromos(forceRefresh = false) {
+    if (this._magnumPromosLoading) return;
+    this._magnumPromosLoading = true;
+    this._render();
+    try {
+      this._magnumPromos = await this._api("POST", "prices/magnum-promos", {
+        list_id: this._selectedListId,
+        force_refresh: forceRefresh,
+      });
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось проверить акции Magnum"}`);
+    } finally {
+      this._magnumPromosLoading = false;
+      this._render();
+    }
+  }
+
+  async _handleCompareOnlinePrice({ catalogId = null, product, note = "", forceRefresh = false }) {
+    if (!product || this._priceCompareLoading) return;
+    this._priceCompareTarget = { catalogId, product, note };
+    this._priceCompareLoading = true;
+    this._priceCompareResult = null;
+    this._render();
+    try {
+      this._priceCompareResult = await this._api("POST", "prices/compare", {
+        product,
+        catalog_id: catalogId,
+        note,
+        force_refresh: forceRefresh,
+      });
+    } catch (err) {
+      this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось сравнить цены"}`);
+    } finally {
+      this._priceCompareLoading = false;
+      this._render();
     }
   }
 
@@ -2597,6 +3191,7 @@ class AliceShoppingCard extends HTMLElement {
           category: it.category || "other",
           price: it.price !== "" && it.price !== null && it.price !== undefined ? Number(it.price) : null,
           matched_item_id: it.matched_item_id || null,
+          is_packaged: Boolean(it.is_packaged),
           include: Boolean(it.include),
         })),
       });
@@ -2718,8 +3313,12 @@ class AliceShoppingCard extends HTMLElement {
     });
 
     root.querySelector("#btn-refresh")?.addEventListener("click", () => {
-      if (this._activeTab === "history") this._loadHistory(false);
-      else this._loadState(false);
+      if (this._activeTab === "history") {
+        if (this._historySubTab === "deals") this._loadPackagedAnalytics(false);
+        else this._loadHistory(false);
+      } else {
+        this._loadState(false);
+      }
     });
     root.querySelector("#btn-tg-sync")?.addEventListener("click", () => this._handleTelegramSync(false));
     root.querySelector("#btn-tg-new")?.addEventListener("click", () => this._handleTelegramSync(true));
@@ -2878,6 +3477,54 @@ class AliceShoppingCard extends HTMLElement {
       el.addEventListener("click", () => {
         this._historySubTab = el.dataset.histSub;
         this._render();
+        if (this._historySubTab === "deals") {
+          this._loadPackagedAnalytics(false);
+        }
+      });
+    });
+    root.querySelector("#btn-check-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(false));
+    root.querySelector("#btn-refresh-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(true));
+    root.querySelectorAll("[data-mark-packaged]").forEach((el) => {
+      el.addEventListener("click", () => this._handleMarkPackaged(Number(el.dataset.markPackaged)));
+    });
+    root.querySelectorAll("[data-compare-cat]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleCompareOnlinePrice({
+          catalogId: Number(el.dataset.compareCat) || null,
+          product: el.dataset.compareName || "",
+          note: el.dataset.compareNote || "",
+          forceRefresh: false,
+        });
+      });
+    });
+    root.querySelector("#compare-modal-backdrop")?.addEventListener("click", (e) => {
+      if (e.target.id === "compare-modal-backdrop" && !this._priceCompareLoading) {
+        this._priceCompareResult = null;
+        this._render();
+      }
+    });
+    root.querySelector("#compare-modal-close")?.addEventListener("click", () => {
+      this._priceCompareResult = null;
+      this._render();
+    });
+    root.querySelector("#btn-close-compare-ok")?.addEventListener("click", () => {
+      this._priceCompareResult = null;
+      this._render();
+    });
+    root.querySelector("#btn-refresh-compare")?.addEventListener("click", () => {
+      if (this._priceCompareTarget) {
+        this._handleCompareOnlinePrice({ ...this._priceCompareTarget, forceRefresh: true });
+      }
+    });
+    root.querySelectorAll("[data-store-chip]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const [scope, stName] = String(el.dataset.storeChip || "").split(":");
+        const formId = scope === "hist" ? "#hist-price-form" : "#buy-form";
+        const inp = root.querySelector(`${formId} [name="store"]`);
+        if (inp) inp.value = stName || "";
+        root.querySelectorAll(`[data-store-chip^="${scope}:"]`).forEach((c) => c.classList.remove("active"));
+        el.classList.add("active");
       });
     });
     root.querySelector("#cat-search-input")?.addEventListener("input", (e) => {
@@ -3194,7 +3841,7 @@ class AliceShoppingCard extends HTMLElement {
             <span class="count-badge">${unchecked.length}</span>
           </div>
           <div class="header-actions">
-            <button id="btn-scan-receipt" class="btn-ghost" title="Сфотографировать или загрузить чек Magnum / супермаркета">📸 Чек</button>
+            <button id="btn-scan-receipt" class="btn-ghost" title="Сфотографировать чек или загрузить скриншот корзины Magnum Go / Kaspi / Arbuz">📸 Чек</button>
             <button id="btn-tg-sync" class="btn-ghost" title="Обновить живой пост в Telegram">📤 TG</button>
             <button id="btn-tg-new" class="btn-ghost" title="Создать новое сообщение в Telegram">🆕 Пост</button>
             <button id="btn-refresh" class="btn-ghost" title="Обновить">${this._loading || this._historyLoading ? "⏳" : "🔄"}</button>

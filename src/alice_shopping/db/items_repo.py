@@ -240,6 +240,7 @@ class ItemsRepoMixin:
         learn_catalog: bool = True,
         event_source: str | None = None,
         store: str = "",
+        is_packaged: bool | None = None,
     ) -> dict[str, Any] | None:
         with self._lock:
             existing = self.get_item(item_id)
@@ -307,6 +308,11 @@ class ItemsRepoMixin:
                         self._conn.execute(
                             "UPDATE item_catalog SET last_price = ? WHERE normalized_name = ?",
                             (new_price, new_norm),
+                        )
+                    if is_packaged is True:
+                        self._conn.execute(
+                            "UPDATE item_catalog SET is_packaged = 1 WHERE normalized_name = ?",
+                            (new_norm,),
                         )
                 else:
                     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec="seconds")
@@ -387,6 +393,7 @@ class ItemsRepoMixin:
         price: float | None,
         store: str = "",
         added_by: str = "Чек",
+        is_packaged: bool = False,
     ) -> dict[str, Any]:
         clean_name = display_capitalize(name)
         norm = normalize_name(clean_name)
@@ -422,6 +429,11 @@ class ItemsRepoMixin:
                 self._conn.execute(
                     "UPDATE item_catalog SET last_price = ? WHERE normalized_name = ?",
                     (float(price), norm),
+                )
+            if is_packaged:
+                self._conn.execute(
+                    "UPDATE item_catalog SET is_packaged = 1 WHERE normalized_name = ?",
+                    (norm,),
                 )
             self._bump_version()
             self._conn.commit()

@@ -211,6 +211,7 @@ def update_item(request: Request, item_id: int, body: UpdateItemBody) -> dict[st
             price=body.price,
             checked=body.checked,
             event_source="ha",
+            store=body.store or "",
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc))

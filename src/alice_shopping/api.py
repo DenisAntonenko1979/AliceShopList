@@ -11,7 +11,7 @@ from .config import Settings, get_settings
 from .db import ShoppingDB
 from .mqtt_sync import MqttSync
 from .parser import HybridParser
-from .routes import catalog_history_router, culinary_router, shopping_router
+from .routes import catalog_history_router, culinary_router, prices_router, shopping_router
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -51,5 +51,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(shopping_router)
     app.include_router(catalog_history_router)
     app.include_router(culinary_router)
+    app.include_router(prices_router)
 
     return app

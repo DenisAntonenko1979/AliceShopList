@@ -1,4 +1,5 @@
-const CARD_VERSION = "2.0.0";
+const CARD_VERSION = "2.1.0";
+const KNOWN_STORES = ["Magnum", "Small", "Galmart", "Arbuz", "Kaspi", "Metro"];
 
 function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {
   return new Promise((resolve, reject) => {
@@ -85,4 +86,41 @@ function stepForUnit(unit, currentQty) {
     return 0.5;
   }
   return 1;
+}
+
+function buildStoreLinksLocal(query) {
+  const clean = (query || "").trim();
+  const q = encodeURIComponent(clean);
+  const qMag = encodeURIComponent(clean ? `Magnum ${clean}` : "");
+  return [
+    { id: "magnum", name: "Magnum", emoji: "🔴", url: clean ? `https://kaspi.kz/shop/search/?text=${qMag}` : "https://magnum.kz/catalog?city=almaty" },
+    { id: "kaspi", name: "Kaspi", emoji: "🛒", url: clean ? `https://kaspi.kz/shop/search/?text=${q}` : "https://kaspi.kz/shop/" },
+    { id: "arbuz", name: "Arbuz.kz", emoji: "🍉", url: clean ? `https://arbuz.kz/ru/almaty/search?q=${q}` : "https://arbuz.kz/ru/almaty" },
+    { id: "small", name: "Small", emoji: "🟢", url: clean ? `https://small.kz/ru/almaty/catalog?q=${q}` : "https://small.kz/ru/almaty" },
+  ];
+}
+
+function renderMiniSparkline(points) {
+  if (!points || points.length < 2) return "";
+  const vals = points.map((p) => Number(p.unit_price)).filter((n) => Number.isFinite(n) && n > 0);
+  if (vals.length < 2) return "";
+  const min = Math.min(...vals);
+  const max = Math.max(...vals);
+  const span = max - min || 1;
+  const w = 104;
+  const h = 26;
+  const pad = 3;
+  const coords = vals.map((v, i) => {
+    const x = pad + (i / (vals.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((v - min) / span) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const last = vals[vals.length - 1];
+  const prev = vals[vals.length - 2];
+  const stroke = last <= prev ? "#2e7d32" : "#e53935";
+  const lastPair = coords[coords.length - 1].split(",");
+  return `<svg class="spark-svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-label="Динамика цены">
+    <polyline fill="none" stroke="${stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(" ")}" />
+    <circle cx="${lastPair[0]}" cy="${lastPair[1]}" r="2.8" fill="${stroke}" />
+  </svg>`;
 }
