@@ -22,6 +22,7 @@ MODULES = [
     "frontend/utils.js",
     "frontend/styles.js",
     "frontend/views/list_view.js",
+    "frontend/views/deals_view.js",
     "frontend/views/menu_view.js",
     "frontend/views/history_view.js",
     "frontend/views/modals.js",

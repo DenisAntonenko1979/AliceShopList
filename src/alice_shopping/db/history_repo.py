@@ -7,7 +7,7 @@ from typing import Any
 
 from ..analytics import compute_unit_price, guess_is_packaged
 from ..platforms import build_store_links
-from .matching import utc_now_iso
+from .matching import normalize_name, utc_now_iso
 
 
 class HistoryRepoMixin:
@@ -448,4 +448,273 @@ class HistoryRepoMixin:
             "shrinkflation_alerts": shrinkflation_alerts,
             "products": products,
             "candidates": candidates[:20],
+        }
+
+    # --- v2.2.0: Конвейер «Выгода СЕЙЧАС» от текущего активного списка ---
+
+    def get_active_list_deals(
+        self,
+        *,
+        list_id: int | None = None,
+        currency: str = "₸",
+    ) -> dict[str, Any]:
+        """Анализирует ТОЛЬКО некупленные позиции текущего активного списка (конвейер до похода)."""
+        active_list = self.get_list(list_id) if list_id is not None else self.get_active_list()
+        if not active_list:
+            active_list = self.get_active_list()
+
+        unchecked_items = self.list_items(include_checked=False, list_id=active_list["id"])
+        history_entries = self.list_history(days=180, limit=5000)
+
+        hist_by_norm: dict[str, list[dict[str, Any]]] = {}
+        for e in history_entries:
+            if e["price"] is None or float(e["price"]) <= 0:
+                continue
+            hist_by_norm.setdefault(e["normalized_name"], []).append(e)
+
+        now_dt = datetime.now(timezone.utc)
+
+        def _days_ago(iso_str: str) -> int | None:
+            try:
+                dt = datetime.fromisoformat(iso_str)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return max(0, (now_dt - dt).days)
+            except Exception:
+                return None
+
+        def _fmt_num(v: float | None) -> int | float | None:
+            if v is None:
+                return None
+            return int(v) if float(v).is_integer() else round(v, 1)
+
+        supermarket_items: list[dict[str, Any]] = []
+        market_items: list[dict[str, Any]] = []
+        unclassified_items: list[dict[str, Any]] = []
+
+        # Для сводки корзины по магазинам: store -> {total, matched_items, sources}
+        store_basket: dict[str, dict[str, Any]] = {}
+
+        for it in unchecked_items:
+            norm = it["normalized_name"]
+            card = self.find_catalog_entry(it["name"])
+            price_mode = (card["price_mode"] if card else "") or ""
+            preferred_sku = (card["preferred_sku"] if card else "") or ""
+            catalog_id = card["id"] if card else None
+            default_note = (card["default_note"] if card else "") or ""
+            note_combined = (it["note"] or default_note).strip()
+
+            # История покупок именно этого товара (чеки и отметки «Куплено»)
+            card_hist = hist_by_norm.get(norm, [])
+            points: list[dict[str, Any]] = []
+            by_store: dict[str, list[tuple[float, float, int | None]]] = {}
+            kind_counts: dict[str, int] = {}
+
+            for e in reversed(card_hist):
+                up = compute_unit_price(
+                    price=e["price"],
+                    quantity=e["quantity"],
+                    unit=e["unit"],
+                    name=preferred_sku or e["name"],
+                    note=f"{e['note']} {default_note}".strip(),
+                    currency=currency,
+                )
+                if not up:
+                    continue
+                kind_counts[up.base_kind] = kind_counts.get(up.base_kind, 0) + 1
+                d_ago = _days_ago(e["bought_at"])
+                points.append(
+                    {
+                        "bought_at": e["bought_at"],
+                        "days_ago": d_ago,
+                        "store": e["store"] or "Без магазина",
+                        "price": e["price"],
+                        "pack_desc": up.pack_desc,
+                        "unit_price": up.unit_price,
+                        "base_kind": up.base_kind,
+                        "base_label": up.base_label,
+                        "shrinkflation_note": up.shrinkflation_note,
+                    }
+                )
+                if e["store"]:
+                    by_store.setdefault(e["store"], []).append((float(up.unit_price), float(e["price"]), d_ago))
+
+            dom_kind = max(kind_counts, key=kind_counts.get) if kind_counts else None
+            comparable = [p for p in points if p["base_kind"] == dom_kind] if dom_kind else []
+
+            if comparable:
+                ups = [float(p["unit_price"]) for p in comparable]
+                min_up = min(ups)
+                max_up = max(ups)
+                avg_up = sum(ups) / len(ups)
+                last_pt = comparable[-1]
+                last_up = float(last_pt["unit_price"])
+                last_days = last_pt["days_ago"]
+                base_label = last_pt["base_label"]
+                shrink_note = last_pt["shrinkflation_note"]
+            elif card and card["last_price"] is not None and float(card["last_price"]) > 0:
+                up = compute_unit_price(
+                    price=card["last_price"],
+                    quantity=it["quantity"],
+                    unit=it["unit"],
+                    name=preferred_sku or it["name"],
+                    note=note_combined,
+                    currency=currency,
+                )
+                if up:
+                    min_up = max_up = avg_up = last_up = float(up.unit_price)
+                    base_label = up.base_label
+                    shrink_note = up.shrinkflation_note
+                else:
+                    min_up = max_up = avg_up = last_up = None
+                    base_label = f"{currency}/шт"
+                    shrink_note = None
+                last_days = None
+            else:
+                min_up = max_up = avg_up = last_up = None
+                base_label = f"{currency}/кг" if it["unit"] in ("кг", "г") else (f"{currency}/л" if it["unit"] in ("л", "мл") else f"{currency}/шт")
+                shrink_note = None
+                last_days = None
+
+            stores_summary = []
+            for st_name, vals in by_store.items():
+                st_last_up, st_last_price, st_days = vals[-1]
+                st_avg_up = sum(v[0] for v in vals) / len(vals)
+                stores_summary.append(
+                    {
+                        "store": st_name,
+                        "count": len(vals),
+                        "last_unit_price": _fmt_num(st_last_up),
+                        "avg_unit_price": _fmt_num(st_avg_up),
+                        "last_price": _fmt_num(st_last_price),
+                        "days_ago": st_days,
+                    }
+                )
+            stores_summary.sort(key=lambda x: (x["avg_unit_price"], -x["count"]))
+
+            # Поисковый запрос: для SKU — строго эталон семьи, для generic — название + уточнение
+            if price_mode == "sku" and preferred_sku:
+                search_query = preferred_sku
+            else:
+                search_query = f"{it['name']} {note_combined}".strip()
+
+            # Проверяем кеш онлайн-сравнения (12 ч)
+            cache_key = f"compare:{normalize_name(search_query)}"
+            cached_online = self.get_online_cache(cache_key, ttl_hours=12)
+            online_best = None
+            online_offers: list[dict[str, Any]] = []
+            online_grounded = False
+            if cached_online and cached_online.get("offers"):
+                online_offers = cached_online["offers"][:5]
+                online_grounded = bool(cached_online.get("grounded", False))
+                best = online_offers[0]
+                online_best = {
+                    "store": best.get("store", ""),
+                    "product_title": best.get("product_title", ""),
+                    "pack_size_text": best.get("pack_size_text", ""),
+                    "price": best.get("price"),
+                    "old_price": best.get("old_price"),
+                    "discount_pct": best.get("discount_pct"),
+                    "is_promo": bool(best.get("is_promo", False)),
+                    "unit_price": best.get("unit_price"),
+                    "base_label": best.get("base_label", base_label),
+                    "shrinkflation_note": best.get("shrinkflation_note"),
+                    "grounded": online_grounded,
+                    "offers_count": len(cached_online["offers"]),
+                }
+
+            suggested_mode = "generic" if guess_is_packaged(it["name"], it["unit"], note_combined) else "market"
+
+            row_data = {
+                "item_id": it["id"],
+                "catalog_id": catalog_id,
+                "name": it["name"],
+                "quantity": it["quantity"],
+                "unit": it["unit"],
+                "category": it["category"],
+                "note": note_combined,
+                "price_mode": price_mode,
+                "suggested_mode": suggested_mode,
+                "preferred_sku": preferred_sku,
+                "search_query": search_query,
+                "last_price": card["last_price"] if card else None,
+                "base_label": base_label,
+                "last_unit_price": _fmt_num(last_up),
+                "min_unit_price": _fmt_num(min_up),
+                "max_unit_price": _fmt_num(max_up),
+                "avg_unit_price": _fmt_num(avg_up),
+                "last_days_ago": last_days,
+                "shrinkflation_note": shrink_note,
+                "stores": stores_summary,
+                "points": comparable[-10:],
+                "online_best": online_best,
+                "online_offers": online_offers,
+                "links": build_store_links(search_query),
+            }
+
+            if price_mode in ("sku", "generic"):
+                supermarket_items.append(row_data)
+                # Пополняем сводку корзины по магазинам (сначала из онлайн-предложений, затем из чеков)
+                seen_stores_for_item: set[str] = set()
+                for off in online_offers:
+                    st = str(off.get("store") or "").strip()
+                    p_val = off.get("price")
+                    if not st or p_val is None or float(p_val) <= 0:
+                        continue
+                    # Нормализуем название сети для группировки корзины
+                    st_key = "Magnum" if "magnum" in st.lower() else (
+                        "Kaspi" if "kaspi" in st.lower() else (
+                            "Arbuz.kz" if "arbuz" in st.lower() else (
+                                "Small" if "small" in st.lower() else (
+                                    "Galmart" if "galmart" in st.lower() else st
+                                )
+                            )
+                        )
+                    )
+                    if st_key in seen_stores_for_item:
+                        continue
+                    seen_stores_for_item.add(st_key)
+                    b = store_basket.setdefault(st_key, {"store": st_key, "total": 0.0, "matched": 0, "has_live": False})
+                    b["total"] += float(p_val)
+                    b["matched"] += 1
+                    if online_grounded:
+                        b["has_live"] = True
+
+                for st_rec in stores_summary:
+                    st_key = st_rec["store"]
+                    if st_key in seen_stores_for_item or st_rec["last_price"] is None:
+                        continue
+                    seen_stores_for_item.add(st_key)
+                    b = store_basket.setdefault(st_key, {"store": st_key, "total": 0.0, "matched": 0, "has_live": False})
+                    b["total"] += float(st_rec["last_price"])
+                    b["matched"] += 1
+            elif price_mode == "market":
+                market_items.append(row_data)
+            else:
+                unclassified_items.append(row_data)
+
+        basket_stores = []
+        total_super = len(supermarket_items)
+        for b in store_basket.values():
+            t = float(b["total"])
+            basket_stores.append(
+                {
+                    "store": b["store"],
+                    "total": int(t) if t.is_integer() else round(t, 1),
+                    "matched": b["matched"],
+                    "of_total": total_super,
+                    "has_live": b["has_live"],
+                }
+            )
+        # Сначала магазины, покрывающие больше позиций, при равенстве — дешевле
+        basket_stores.sort(key=lambda x: (-x["matched"], x["total"]))
+
+        return {
+            "list": active_list,
+            "currency": currency,
+            "unchecked_total": len(unchecked_items),
+            "supermarket_items": supermarket_items,
+            "market_items": market_items,
+            "unclassified_items": unclassified_items,
+            "basket_stores": basket_stores,
         }

@@ -141,6 +141,17 @@ function renderListTab(card, ctx) {
       </section>`
     : "";
 
+  const dealsCtaHtml =
+    unchecked.length > 0
+      ? `<button id="btn-go-deals" type="button" class="pipeline-cta">
+          <div>
+            <div class="pipeline-cta-title">🏷️ Где выгоднее купить этот список (${unchecked.length} поз.)?</div>
+            <div class="pipeline-cta-sub">Открыть конвейер: эталонные бренды, ₸/кг, базар и витрины Алматы</div>
+          </div>
+          <span style="font-size:16px">→</span>
+        </button>`
+      : "";
+
   return `
     ${listBarHtml}
     ${allDoneBannerHtml}
@@ -162,6 +173,7 @@ function renderListTab(card, ctx) {
         🎙️ Голосом: «Алиса, попроси <b>${escapeHtml(card._state?.skill_name || title)}</b> добавить ...» или «сколько калорий в ...»
       </div>
     </div>
+    ${dealsCtaHtml}
     ${frequentHtml}
     ${activeHtml}
     ${checkedHtml}

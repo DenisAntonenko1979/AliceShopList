@@ -13,7 +13,10 @@ class AliceShoppingCard extends HTMLElement {
     this._newListModal = false;
     this._selectedListId = null;
     this._expandedTrips = new Set();
-    this._activeTab = "list"; // "list" | "menu" | "history"
+    this._activeTab = "list"; // "list" | "deals" | "menu" | "history"
+    this._activeDeals = null;
+    this._dealsLoading = false;
+    this._dealsAnalyzing = false;
     this._menuSubTab = "recipe"; // "recipe" | "holiday" | "favorites" | "nutrition"
     this._recipeQuery = "";
     this._recipeServings = 4;
@@ -38,9 +41,7 @@ class AliceShoppingCard extends HTMLElement {
     this._receiptResult = null;
     this._receiptApplying = false;
     this._historyDays = 30;
-    this._historySubTab = "analytics"; // "analytics" | "deals" | "catalog"
-    this._packagedAnalytics = null;
-    this._packagedLoading = false;
+    this._historySubTab = "analytics"; // "analytics" | "catalog"
     this._magnumPromos = null;
     this._magnumPromosLoading = false;
     this._priceCompareLoading = false;
@@ -89,6 +90,8 @@ class AliceShoppingCard extends HTMLElement {
       this._loadState(true);
       if (this._activeTab === "history") {
         this._loadHistory(true);
+      } else if (this._activeTab === "deals") {
+        this._loadActiveDeals(true);
       }
     }
   }
@@ -439,31 +442,82 @@ class AliceShoppingCard extends HTMLElement {
     }
   }
 
-  async _loadPackagedAnalytics(silent = false) {
+  async _loadActiveDeals(silent = false) {
     if (!this._hass) return;
     if (!silent) {
-      this._packagedLoading = true;
+      this._dealsLoading = true;
       this._render();
     }
     try {
-      const days = this._historyDays === 0 ? 0 : Math.max(this._historyDays, 90);
-      this._packagedAnalytics = await this._api("GET", `analytics/packaged?days=${days}`);
+      const qs = this._selectedListId ? `?list_id=${this._selectedListId}` : "";
+      this._activeDeals = await this._api("GET", `deals/active${qs}`);
     } catch (err) {
-      this._showToast("Не удалось загрузить аналитику фасовок");
+      this._showToast("Не удалось загрузить конвейер выгоды");
     } finally {
-      this._packagedLoading = false;
+      this._dealsLoading = false;
       this._render();
     }
   }
 
-  async _handleMarkPackaged(catalogId, isPackaged = true) {
+  async _handleAnalyzeActiveList(forceRefresh = false) {
+    if (this._dealsAnalyzing) return;
+    this._dealsAnalyzing = true;
+    this._render();
     try {
-      await this._api("PATCH", `catalog/${catalogId}`, { is_packaged: isPackaged });
-      this._showToast(isPackaged ? "📦 Добавлено в сравнение фасованных товаров" : "Убрано из сравнения фасовок");
-      await this._loadState(true);
-      await this._loadPackagedAnalytics(true);
+      const res = await this._api("POST", "prices/analyze-list", {
+        list_id: this._selectedListId,
+        force_refresh: forceRefresh,
+      });
+      this._activeDeals = res;
+      this._showToast(`🏷️ Проанализировано позиций: ${res.analyzed_count || 0}`);
     } catch (err) {
-      this._showToast("Не удалось обновить карточку");
+      this._showToast(`Ошибка анализа: ${err?.body?.detail || err?.message || "таймаут"}`);
+    } finally {
+      this._dealsAnalyzing = false;
+      this._render();
+    }
+  }
+
+  async _handleSetPriceMode(catalogId, mode, { openPickerFor = null } = {}) {
+    if (!catalogId) return;
+    try {
+      await this._api("PATCH", `catalog/${catalogId}`, { price_mode: mode });
+      const labels = {
+        sku: "⭐ Режим: Эталон / бренд",
+        generic: "🏷️ Режим: Общий (по ₸/кг)",
+        market: "🥬 Перенесено в Базар / развес",
+      };
+      this._showToast(labels[mode] || "Режим обновлён");
+      await this._loadState(true);
+      await this._loadActiveDeals(true);
+      if (openPickerFor && mode === "sku") {
+        await this._handleCompareOnlinePrice({
+          catalogId,
+          product: openPickerFor.name,
+          note: openPickerFor.note || "",
+          priceMode: "generic",
+          forceRefresh: false,
+        });
+      }
+    } catch (err) {
+      this._showToast("Не удалось обновить режим товара");
+    }
+  }
+
+  async _handlePickSku(catalogId, skuTitle) {
+    if (!catalogId || !skuTitle) return;
+    try {
+      await this._api("PATCH", `catalog/${catalogId}`, {
+        price_mode: "sku",
+        preferred_sku: skuTitle,
+        is_packaged: true,
+      });
+      this._priceCompareResult = null;
+      this._showToast(`⭐ Эталон сохранён: ${skuTitle}`);
+      await this._loadState(true);
+      if (this._activeTab === "deals") await this._loadActiveDeals(true);
+    } catch (err) {
+      this._showToast("Не удалось сохранить эталон");
     }
   }
 
@@ -484,9 +538,9 @@ class AliceShoppingCard extends HTMLElement {
     }
   }
 
-  async _handleCompareOnlinePrice({ catalogId = null, product, note = "", forceRefresh = false }) {
+  async _handleCompareOnlinePrice({ catalogId = null, product, note = "", priceMode = "", forceRefresh = false }) {
     if (!product || this._priceCompareLoading) return;
-    this._priceCompareTarget = { catalogId, product, note };
+    this._priceCompareTarget = { catalogId, product, note, priceMode };
     this._priceCompareLoading = true;
     this._priceCompareResult = null;
     this._render();
@@ -495,8 +549,12 @@ class AliceShoppingCard extends HTMLElement {
         product,
         catalog_id: catalogId,
         note,
+        price_mode: priceMode,
         force_refresh: forceRefresh,
       });
+      if (this._activeTab === "deals") {
+        this._loadActiveDeals(true);
+      }
     } catch (err) {
       this._showToast(`Ошибка: ${err?.body?.detail || err?.message || "не удалось сравнить цены"}`);
     } finally {
@@ -649,7 +707,7 @@ class AliceShoppingCard extends HTMLElement {
         mime_type,
         list_id: this._selectedListId,
       });
-      res.items = (res.items || []).map((it) => ({ ...it, include: true }));
+      res.items = (res.items || []).map((it) => ({ ...it, include: true, set_as_sku: false }));
       this._receiptResult = res;
     } catch (err) {
       this._showToast(`Ошибка сканирования чека: ${err?.body?.detail || err?.message || "таймаут"}`);
@@ -675,6 +733,7 @@ class AliceShoppingCard extends HTMLElement {
           price: it.price !== "" && it.price !== null && it.price !== undefined ? Number(it.price) : null,
           matched_item_id: it.matched_item_id || null,
           is_packaged: Boolean(it.is_packaged),
+          set_as_sku: Boolean(it.set_as_sku),
           include: Boolean(it.include),
         })),
       });
@@ -716,7 +775,8 @@ class AliceShoppingCard extends HTMLElement {
     const default_note = form.querySelector('[name="default_note"]').value.trim();
     const aliasesRaw = form.querySelector('[name="aliases"]').value;
     const aliases = aliasesRaw.split(",").map((s) => s.trim()).filter(Boolean);
-    const is_packaged = Boolean(form.querySelector('[name="is_packaged"]')?.checked);
+    const price_mode = form.querySelector('[name="price_mode"]')?.value ?? "";
+    const preferred_sku = form.querySelector('[name="preferred_sku"]')?.value?.trim() ?? "";
     const priceRaw = form.querySelector('[name="last_price"]').value.trim().replace(/\s+/g, "").replace(",", ".");
     const body = {
       display_name,
@@ -725,7 +785,8 @@ class AliceShoppingCard extends HTMLElement {
       category,
       default_note,
       aliases,
-      is_packaged,
+      price_mode,
+      preferred_sku,
       ...(priceRaw === "" ? { clear_price: true } : { last_price: Math.max(0, parseFloat(priceRaw) || 0) }),
     };
     const id = this._editingCatalog.id;
@@ -735,10 +796,8 @@ class AliceShoppingCard extends HTMLElement {
       await this._api("PATCH", `catalog/${id}`, body);
       this._showToast(`Карточка сохранена: ${display_name}`);
       await this._loadState(true);
-      if (this._activeTab === "history") {
-        await this._loadHistory(true);
-        if (this._historySubTab === "deals") await this._loadPackagedAnalytics(true);
-      }
+      if (this._activeTab === "history") await this._loadHistory(true);
+      if (this._activeTab === "deals") await this._loadActiveDeals(true);
     } catch (err) {
       this._showToast("Ошибка сохранения карточки");
     }
@@ -773,9 +832,7 @@ class AliceShoppingCard extends HTMLElement {
       await this._api("DELETE", `catalog/${id}`);
       this._showToast("Карточка удалена");
       await this._loadState(true);
-      if (this._activeTab === "history" && this._historySubTab === "deals") {
-        await this._loadPackagedAnalytics(true);
-      }
+      if (this._activeTab === "deals") await this._loadActiveDeals(true);
     } catch (err) {
       this._showToast("Ошибка удаления карточки");
     }
@@ -805,12 +862,9 @@ class AliceShoppingCard extends HTMLElement {
     });
 
     root.querySelector("#btn-refresh")?.addEventListener("click", () => {
-      if (this._activeTab === "history") {
-        if (this._historySubTab === "deals") this._loadPackagedAnalytics(false);
-        else this._loadHistory(false);
-      } else {
-        this._loadState(false);
-      }
+      if (this._activeTab === "history") this._loadHistory(false);
+      else if (this._activeTab === "deals") this._loadActiveDeals(false);
+      else this._loadState(false);
     });
     root.querySelector("#btn-tg-sync")?.addEventListener("click", () => this._handleTelegramSync(false));
     root.querySelector("#btn-tg-new")?.addEventListener("click", () => this._handleTelegramSync(true));
@@ -822,11 +876,19 @@ class AliceShoppingCard extends HTMLElement {
         this._activeTab = nextTab;
         this._render();
         if (nextTab === "history") this._loadHistory(false);
+        if (nextTab === "deals") this._loadActiveDeals(false);
         if (nextTab === "menu" && this._menuSubTab === "favorites" && !this._favoritesLoaded) {
           this._loadFavorites();
         }
       });
     });
+
+    root.querySelector("#btn-go-deals")?.addEventListener("click", () => {
+      this._activeTab = "deals";
+      this._render();
+      this._loadActiveDeals(false);
+    });
+    root.querySelector("#btn-analyze-active-list")?.addEventListener("click", () => this._handleAnalyzeActiveList(false));
 
     root.querySelector("#btn-scan-receipt")?.addEventListener("click", () => {
       root.querySelector("#receipt-file-input")?.click();
@@ -846,6 +908,14 @@ class AliceShoppingCard extends HTMLElement {
         const idx = Number(el.dataset.rcptChk);
         if (this._receiptResult?.items?.[idx]) {
           this._receiptResult.items[idx].include = e.target.checked;
+        }
+      });
+    });
+    root.querySelectorAll("[data-rcpt-sku]").forEach((el) => {
+      el.addEventListener("change", (e) => {
+        const idx = Number(el.dataset.rcptSku);
+        if (this._receiptResult?.items?.[idx]) {
+          this._receiptResult.items[idx].set_as_sku = e.target.checked;
         }
       });
     });
@@ -969,20 +1039,25 @@ class AliceShoppingCard extends HTMLElement {
       el.addEventListener("click", () => {
         this._historySubTab = el.dataset.histSub;
         this._render();
-        if (this._historySubTab === "deals") {
-          this._loadPackagedAnalytics(false);
-        }
       });
     });
     root.querySelector("#btn-check-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(false));
-    root.querySelector("#btn-refresh-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(true));
-    root.querySelectorAll("[data-mark-packaged]").forEach((el) => {
-      el.addEventListener("click", () => this._handleMarkPackaged(Number(el.dataset.markPackaged), true));
-    });
-    root.querySelectorAll("[data-unmark-packaged]").forEach((el) => {
+    root.querySelectorAll("[data-set-mode]").forEach((el) => {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._handleMarkPackaged(Number(el.dataset.unmarkPackaged), false);
+        const mode = el.dataset.setMode;
+        const cid = Number(el.dataset.modeCat);
+        const name = el.dataset.modeName || "";
+        const note = el.dataset.modeNote || "";
+        this._handleSetPriceMode(cid, mode, {
+          openPickerFor: mode === "sku" && name ? { name, note } : null,
+        });
+      });
+    });
+    root.querySelectorAll("[data-pick-sku-cat]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handlePickSku(Number(el.dataset.pickSkuCat), el.dataset.pickSkuTitle || "");
       });
     });
     root.querySelectorAll("[data-compare-cat]").forEach((el) => {
@@ -992,6 +1067,7 @@ class AliceShoppingCard extends HTMLElement {
           catalogId: Number(el.dataset.compareCat) || null,
           product: el.dataset.compareName || "",
           note: el.dataset.compareNote || "",
+          priceMode: el.dataset.compareMode || "",
           forceRefresh: false,
         });
       });
@@ -1321,6 +1397,8 @@ class AliceShoppingCard extends HTMLElement {
     const activeBodyHtml =
       this._activeTab === "list"
         ? renderListTab(this, ctx)
+        : this._activeTab === "deals"
+        ? renderDealsTab(this, ctx)
         : this._activeTab === "menu"
         ? renderMenuTab(this, ctx)
         : renderHistoryTab(this, ctx);
@@ -1348,7 +1426,8 @@ class AliceShoppingCard extends HTMLElement {
 
         <div class="tabs">
           <button class="tab-btn ${this._activeTab === "list" ? "active" : ""}" data-tab="list">🛒 Список (${unchecked.length})</button>
-          <button class="tab-btn ${this._activeTab === "menu" ? "active" : ""}" data-tab="menu">🍳 Меню и НГ</button>
+          <button class="tab-btn ${this._activeTab === "deals" ? "active" : ""}" data-tab="deals">🏷️ Выгода</button>
+          <button class="tab-btn ${this._activeTab === "menu" ? "active" : ""}" data-tab="menu">🍳 Меню</button>
           <button class="tab-btn ${this._activeTab === "history" ? "active" : ""}" data-tab="history">📊 История</button>
         </div>
 

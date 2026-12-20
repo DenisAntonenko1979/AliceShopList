@@ -72,6 +72,8 @@ class BaseDB:
                     carbs_100g REAL,
                     aliases_json TEXT NOT NULL DEFAULT '[]',
                     is_packaged INTEGER NOT NULL DEFAULT 0,
+                    price_mode TEXT NOT NULL DEFAULT '',
+                    preferred_sku TEXT NOT NULL DEFAULT '',
                     use_count INTEGER NOT NULL DEFAULT 1,
                     last_used_at TEXT NOT NULL
                 );
@@ -148,9 +150,16 @@ class BaseDB:
             ("carbs_100g", "REAL"),
             ("aliases_json", "TEXT NOT NULL DEFAULT '[]'"),
             ("is_packaged", "INTEGER NOT NULL DEFAULT 0"),
+            ("price_mode", "TEXT NOT NULL DEFAULT ''"),
+            ("preferred_sku", "TEXT NOT NULL DEFAULT ''"),
         ):
             if col not in cat_cols:
                 self._conn.execute(f"ALTER TABLE item_catalog ADD COLUMN {col} {ddl}")
+
+        # Бэкфилл: если раньше уже был включён флаг is_packaged=1, ставим режим generic
+        self._conn.execute(
+            "UPDATE item_catalog SET price_mode = 'generic' WHERE is_packaged = 1 AND (price_mode IS NULL OR price_mode = '')"
+        )
 
         hist_cols = {r["name"] for r in self._conn.execute("PRAGMA table_info(purchase_history)").fetchall()}
         if "list_id" not in hist_cols:

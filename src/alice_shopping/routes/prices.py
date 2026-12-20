@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -8,10 +9,67 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from ..analytics import guess_is_packaged
 from ..categories import categories_as_dicts
 from ..platforms import KNOWN_STORES, build_store_links
-from ..schemas import MagnumPromosBody, PriceCompareBody
+from ..schemas import AnalyzeListBody, MagnumPromosBody, PriceCompareBody
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+@router.get("/api/deals/active")
+def get_active_list_deals(
+    request: Request,
+    list_id: int | None = Query(default=None),
+) -> dict[str, Any]:
+    """Конвейер «Выгода СЕЙЧАС»: анализ некупленных позиций текущего активного списка."""
+    db = request.app.state.db
+    cfg = request.app.state.settings
+    data = db.get_active_list_deals(list_id=list_id, currency=cfg.currency)
+    data["categories"] = categories_as_dicts()
+    data["known_stores"] = list(KNOWN_STORES)
+    return data
+
+
+@router.post("/api/prices/analyze-list")
+async def analyze_active_list(request: Request, body: AnalyzeListBody) -> dict[str, Any]:
+    """Пакетный конвейер: анализирует все супермаркетные позиции активного списка (с 12ч кешем)."""
+    db = request.app.state.db
+    cfg = request.app.state.settings
+    ai_service = request.app.state.ai
+
+    deals = db.get_active_list_deals(list_id=body.list_id, currency=cfg.currency)
+    targets = deals["supermarket_items"][:8]
+    if not targets:
+        deals["categories"] = categories_as_dicts()
+        deals["known_stores"] = list(KNOWN_STORES)
+        deals["analyzed_count"] = 0
+        deals["errors"] = []
+        return deals
+
+    sem = asyncio.Semaphore(3)
+    errors: list[str] = []
+
+    async def _run_one(item: dict[str, Any]) -> None:
+        async with sem:
+            try:
+                await ai_service.compare_online_prices(
+                    product_name=item["name"],
+                    note=item["note"],
+                    catalog_id=item["catalog_id"],
+                    price_mode=item["price_mode"],
+                    force_refresh=body.force_refresh,
+                )
+            except Exception as exc:
+                logger.warning("analyze_active_list failed for %s: %s", item["name"], exc)
+                errors.append(f"{item['name']}: {str(exc) or type(exc).__name__}")
+
+    await asyncio.gather(*[_run_one(t) for t in targets])
+
+    refreshed = db.get_active_list_deals(list_id=body.list_id, currency=cfg.currency)
+    refreshed["categories"] = categories_as_dicts()
+    refreshed["known_stores"] = list(KNOWN_STORES)
+    refreshed["analyzed_count"] = len(targets) - len(errors)
+    refreshed["errors"] = errors
+    return refreshed
 
 
 @router.get("/api/analytics/packaged")
@@ -40,6 +98,7 @@ async def compare_online_prices(request: Request, body: PriceCompareBody) -> dic
             product_name=body.product,
             note=body.note,
             catalog_id=body.catalog_id,
+            price_mode=body.price_mode,
             force_refresh=body.force_refresh,
         )
     except Exception as exc:
@@ -61,15 +120,17 @@ async def check_magnum_promos(request: Request, body: MagnumPromosBody) -> dict[
         if active_list:
             for it in db.list_items(include_checked=False, list_id=active_list["id"]):
                 card = db.find_catalog_entry(it["name"])
-                is_pack = (card["is_packaged"] if card else False) or guess_is_packaged(it["name"], it["unit"], it["note"])
-                if is_pack:
-                    label = f"{it['name']} {it['note']}".strip()
-                    items_to_check.append(label)
-        # Если в текущем списке мало фасовки — дополняем популярными фасованными карточками
+                mode = (card["price_mode"] if card else "") or ""
+                if mode == "market":
+                    continue
+                if mode == "sku" and card and card["preferred_sku"]:
+                    items_to_check.append(card["preferred_sku"])
+                elif mode == "generic" or guess_is_packaged(it["name"], it["unit"], it["note"]):
+                    items_to_check.append(f"{it['name']} {it['note']}".strip())
         if len(items_to_check) < 6:
             for card in db.list_all_catalog(limit=80):
-                if card["is_packaged"]:
-                    label = f"{card['display_name']} {card['default_note']}".strip()
+                if card["price_mode"] in ("sku", "generic") or card["is_packaged"]:
+                    label = card["preferred_sku"] or f"{card['display_name']} {card['default_note']}".strip()
                     if label not in items_to_check:
                         items_to_check.append(label)
                 if len(items_to_check) >= 10:

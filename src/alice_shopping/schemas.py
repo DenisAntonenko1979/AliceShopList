@@ -60,6 +60,8 @@ class UpdateCatalogBody(BaseModel):
     default_note: str | None = Field(default=None, max_length=300)
     aliases: list[str] | None = None
     is_packaged: bool | None = None
+    price_mode: str | None = Field(default=None, max_length=16)
+    preferred_sku: str | None = Field(default=None, max_length=200)
     last_price: float | None = Field(default=None, ge=0)
     clear_price: bool = False
 
@@ -140,6 +142,7 @@ class ReceiptApplyLine(BaseModel):
     price: float | None = Field(default=None, ge=0)
     matched_item_id: int | None = None
     is_packaged: bool = False
+    set_as_sku: bool = False
     include: bool = True
 
 
@@ -154,6 +157,12 @@ class PriceCompareBody(BaseModel):
     product: str = Field(min_length=1, max_length=180)
     catalog_id: int | None = None
     note: str = Field(default="", max_length=200)
+    price_mode: str = Field(default="", max_length=16)
+    force_refresh: bool = False
+
+
+class AnalyzeListBody(BaseModel):
+    list_id: int | None = None
     force_refresh: bool = False
 
 

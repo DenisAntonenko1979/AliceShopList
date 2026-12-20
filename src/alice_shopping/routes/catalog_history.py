@@ -37,6 +37,8 @@ def update_catalog(request: Request, entry_id: int, body: UpdateCatalogBody) -> 
         default_note=body.default_note,
         aliases=body.aliases,
         is_packaged=body.is_packaged,
+        price_mode=body.price_mode,
+        preferred_sku=body.preferred_sku,
         last_price=body.last_price,
         clear_price=body.clear_price,
     )

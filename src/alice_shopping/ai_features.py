@@ -537,13 +537,20 @@ class CulinaryAIService:
         product_name: str,
         note: str = "",
         catalog_id: int | None = None,
+        price_mode: str = "",
         force_refresh: bool = False,
         city: str = "Алматы",
     ) -> dict[str, Any]:
         clean = product_name.strip()
         card = self.db.get_catalog_entry(catalog_id) if catalog_id else self.db.find_catalog_entry(clean)
         display_name = card["display_name"] if card else clean
-        full_query = f"{display_name} {note or (card['default_note'] if card else '')}".strip()
+        mode = price_mode or (card["price_mode"] if card else "") or "generic"
+        preferred_sku = (card["preferred_sku"] if card else "") or ""
+
+        if mode == "sku" and preferred_sku:
+            full_query = preferred_sku
+        else:
+            full_query = f"{display_name} {note or (card['default_note'] if card else '')}".strip()
         cache_key = f"compare:{normalize_name(full_query)}"
 
         if not force_refresh:
@@ -551,21 +558,33 @@ class CulinaryAIService:
             if cached:
                 with self._stats_lock:
                     self._stats["cache_hits"] += 1
+                cached["catalog_id"] = card["id"] if card else catalog_id
+                cached["price_mode"] = mode
+                cached["preferred_sku"] = preferred_sku
                 return cached
+
+        mode_hint = (
+            f"Пользователь сравнивает КОНКРЕТНЫЙ ЭТАЛОННЫЙ БРЕНД (SKU): «{full_query}». "
+            "Ищи строго этот бренд/продукт в разных магазинах Алматы и сопоставимых фасовках, чтобы сравнить яблоки с яблоками."
+            if mode == "sku"
+            else f"Пользователь ещё НЕ зафиксировал один бренд для «{full_query}». "
+            "Покажи 4-6 популярных в Алматы вариантов из разных сегментов (бюджет / средний / премиум или разные сорта/бренды) "
+            "в Magnum, Kaspi, Arbuz.kz, Galmart, Small — с точным названием бренда и весом/объёмом упаковки, чтобы пользователь мог выбрать свой эталон или сравнить по цене за кг/л."
+        )
 
         sys_prompt = (
             f"Ты — эксперт по выгодному шопингу в городе {city} (Казахстан). "
-            "Используй Google Search, чтобы найти АКТУАЛЬНЫЕ цены именно на ФАСОВАННЫЙ товар в заводской упаковке "
-            "в открытых онлайн-витринах Казахстана: Magnum (magnum.kz / Magnum в Kaspi Магазин), Kaspi Магазин (kaspi.kz), "
-            "Arbuz.kz (arbuz.kz), Small (small.kz), Galmart. "
-            "ВАЖНО: сравнивай только сопоставимые заводские фасовки (обязательно указывай точный объём/вес упаковки в pack_size_text: "
-            "'930 мл', '1 л', '180 г', '450 г', '1 кг' и т.п.). Не выдумывай цены — опирайся на результаты поиска, "
-            "указывай реальные цены в тенге (₸) и отмечайте акции (is_promo=true, old_price)."
+            "Используй Google Search, чтобы найти АКТУАЛЬНЫЕ цены на фасованный товар в заводской упаковке "
+            "в витринах Казахстана: Magnum (magnum.kz / Magnum в Kaspi Магазин), Kaspi Магазин (kaspi.kz), "
+            "Arbuz.kz (arbuz.kz), Galmart, Small. "
+            f"{mode_hint} "
+            "Обязательно указывай точный объём/вес упаковки в pack_size_text ('930 мл', '1 л', '180 г', '450 г', '800 г', '1 кг' и т.п.) "
+            "и реальные цены в тенге (₸), отмечая акции (is_promo=true, old_price)."
         )
         prompt = (
-            f"Найди и сравни актуальные онлайн-цены в Алматы на фасованный товар: «{full_query}».\n"
-            "Проверь Magnum (и Magnum на Kaspi), Kaspi Магазин, Arbuz.kz, Small.\n"
-            "Верни 3-7 реальных предложений с точным весом/объёмом упаковки и ценой в тенге."
+            f"Подбери и сравни онлайн-цены в Алматы для позиции: «{full_query}».\n"
+            "Проверь Magnum (и Magnum на Kaspi), Kaspi Магазин, Arbuz.kz, Galmart, Small.\n"
+            "Верни 4-6 предложений с точным названием бренда, весом/объёмом упаковки и ценой в тенге."
         )
         res = None
         sources: list[dict[str, str]] = []
@@ -641,6 +660,9 @@ class CulinaryAIService:
 
         payload = {
             "product": display_name,
+            "catalog_id": card["id"] if card else catalog_id,
+            "price_mode": mode,
+            "preferred_sku": preferred_sku,
             "query": full_query,
             "city": city,
             "currency": self.settings.currency,

@@ -188,7 +188,111 @@ def test_online_price_compare_and_magnum_promos_with_cache(tmp_path, monkeypatch
         assert dp["promos"][0]["promo_price"] == 599
         assert call_counter["n"] == 2
 
-        # 4. Deep Links эндпоинт
+        # 4. Deep Links эндпоинт (проверяем исправленный URL Arbuz.kz /search/show)
         rl = client.get("/api/platforms/links?q=Кофе")
         assert rl.status_code == 200
-        assert len(rl.json()["links"]) == 4
+        links = rl.json()["links"]
+        assert len(links) == 4
+        arbuz = next(l for l in links if l["id"] == "arbuz")
+        assert "/ru/almaty/search/show?q=" in arbuz["url"]
+
+
+def test_active_list_deals_pipeline_3_modes_sku_and_batch_analyze(tmp_path, monkeypatch):
+    settings = Settings(db_path=str(tmp_path / "shop.db"), mqtt_enabled=False, gemini_api_key="")
+    app = create_app(settings)
+
+    async def fake_call_structured(*, schema_cls, input_data="", return_sources=False, **_kwargs):
+        if schema_cls is OnlinePriceComparison:
+            res = OnlinePriceComparison(
+                product_query="test",
+                best_deal_summary="В Magnum выгоднее.",
+                offers=[
+                    OnlinePriceOffer(
+                        store="Magnum",
+                        product_title="Пельмени Барон Говядина 800 г",
+                        pack_size_text="800 г",
+                        price=2400,
+                        old_price=2900,
+                        is_promo=True,
+                    ),
+                    OnlinePriceOffer(
+                        store="Arbuz.kz",
+                        product_title="Пельмени Барон Говядина 800 г",
+                        pack_size_text="800 г",
+                        price=2800,
+                        is_promo=False,
+                    ),
+                ],
+            )
+            return (res, []) if return_sources else res
+        raise AssertionError("Unexpected schema")
+
+    monkeypatch.setattr(app.state.ai, "_call_structured", fake_call_structured)
+
+    with TestClient(app) as client:
+        # 1. Добавляем 3 товара в активный список: Пельмени, Помидоры, Сахар
+        client.post("/api/items", json={"name": "Пельмени", "quantity": 1, "unit": "пач"})
+        client.post("/api/items", json={"name": "Помидоры", "quantity": 2, "unit": "кг"})
+        client.post("/api/items", json={"name": "Сахар", "quantity": 1, "unit": "кг"})
+
+        # Сначала все 3 в unclassified_items
+        d0 = client.get("/api/deals/active").json()
+        assert d0["unchecked_total"] == 3
+        assert len(d0["unclassified_items"]) == 3
+
+        by_name = {x["name"]: x["catalog_id"] for x in d0["unclassified_items"]}
+
+        # 2. Задаём 3 разных режима:
+        # - Пельмени -> ⭐ SKU с эталоном «Пельмени Барон Говядина 800 г»
+        # - Сахар -> 🏷️ Общий (generic по ₸/кг)
+        # - Помидоры -> 🥬 Базар (market)
+        client.patch(
+            f"/api/catalog/{by_name['Пельмени']}",
+            json={"price_mode": "sku", "preferred_sku": "Пельмени Барон Говядина 800 г"},
+        )
+        client.patch(f"/api/catalog/{by_name['Сахар']}", json={"price_mode": "generic"})
+        client.patch(f"/api/catalog/{by_name['Помидоры']}", json={"price_mode": "market"})
+
+        d1 = client.get("/api/deals/active").json()
+        assert len(d1["unclassified_items"]) == 0
+        assert len(d1["supermarket_items"]) == 2
+        assert len(d1["market_items"]) == 1
+        assert d1["market_items"][0]["name"] == "Помидоры"
+
+        pelm = next(x for x in d1["supermarket_items"] if x["name"] == "Пельмени")
+        assert pelm["price_mode"] == "sku"
+        assert pelm["search_query"] == "Пельмени Барон Говядина 800 г"
+
+        # 3. Запускаем пакетный анализ конвейера POST /api/prices/analyze-list
+        an = client.post("/api/prices/analyze-list", json={})
+        assert an.status_code == 200
+        d2 = an.json()
+        assert d2["analyzed_count"] == 2
+        assert len(d2["basket_stores"]) >= 2
+        assert d2["basket_stores"][0]["store"] == "Magnum"
+        assert d2["basket_stores"][0]["total"] == 4800
+
+        # 4. Проверяем закрепление эталона прямо из сканера чеков (set_as_sku=True)
+        r_rcpt = client.post(
+            "/api/receipts/apply",
+            json={
+                "store": "Magnum",
+                "items": [
+                    {
+                        "clean_name": "Кофе Jacobs Monarch 190 г",
+                        "quantity": 1,
+                        "unit": "бан",
+                        "category": "drinks",
+                        "price": 3200,
+                        "is_packaged": True,
+                        "set_as_sku": True,
+                        "include": True,
+                    }
+                ],
+            },
+        )
+        assert r_rcpt.status_code == 200
+        cat_coffee = app.state.db.find_catalog_entry("Кофе Jacobs Monarch 190 г")
+        assert cat_coffee is not None
+        assert cat_coffee["price_mode"] == "sku"
+        assert cat_coffee["preferred_sku"] == "Кофе Jacobs Monarch 190 г"

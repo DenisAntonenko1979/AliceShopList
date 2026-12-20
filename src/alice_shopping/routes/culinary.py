@@ -184,6 +184,7 @@ def apply_receipt(
                     event_source="receipt",
                     store=body.store,
                     is_packaged=line.is_packaged,
+                    preferred_sku=line.clean_name if line.set_as_sku else None,
                 )
                 matched_count += 1
                 continue
@@ -197,6 +198,7 @@ def apply_receipt(
             store=body.store,
             added_by=actor,
             is_packaged=line.is_packaged,
+            preferred_sku=line.clean_name if line.set_as_sku else None,
         )
         added_count += 1
 

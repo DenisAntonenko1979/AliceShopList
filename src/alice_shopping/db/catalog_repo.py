@@ -31,6 +31,8 @@ class CatalogRepoMixin:
             "carbs_100g": float(row["carbs_100g"]) if ("carbs_100g" in keys and row["carbs_100g"] is not None) else None,
             "aliases": json.loads(row["aliases_json"] or "[]") if "aliases_json" in keys else [],
             "is_packaged": bool(row["is_packaged"]) if "is_packaged" in keys else False,
+            "price_mode": str(row["price_mode"] or "") if "price_mode" in keys else "",
+            "preferred_sku": str(row["preferred_sku"] or "") if "preferred_sku" in keys else "",
             "use_count": int(row["use_count"]),
             "last_used_at": str(row["last_used_at"]),
         }
@@ -149,6 +151,8 @@ class CatalogRepoMixin:
         default_note: str | None = None,
         aliases: list[str] | None = None,
         is_packaged: bool | None = None,
+        price_mode: str | None = None,
+        preferred_sku: str | None = None,
         last_price: float | None = None,
         clear_price: bool = False,
     ) -> dict[str, Any] | None:
@@ -172,7 +176,30 @@ class CatalogRepoMixin:
             new_unit = default_unit.strip() if (default_unit and default_unit.strip()) else existing["default_unit"]
             new_cat = normalize_category(category) if category is not None else existing["category"]
             new_note = default_note.strip() if default_note is not None else existing["default_note"]
-            new_pack = int(is_packaged) if is_packaged is not None else (1 if existing["is_packaged"] else 0)
+            new_sku = preferred_sku.strip() if preferred_sku is not None else existing["preferred_sku"]
+
+            valid_modes = {"", "sku", "generic", "market"}
+            if price_mode is not None:
+                pm = price_mode.strip().lower()
+                new_mode = pm if pm in valid_modes else existing["price_mode"]
+            else:
+                new_mode = existing["price_mode"]
+
+            if is_packaged is not None:
+                new_pack = 1 if is_packaged else 0
+                if price_mode is None:
+                    if is_packaged and new_mode in ("", "market"):
+                        new_mode = "sku" if new_sku else "generic"
+                    elif not is_packaged and new_mode in ("sku", "generic"):
+                        new_mode = "market"
+            else:
+                if new_mode in ("sku", "generic"):
+                    new_pack = 1
+                elif new_mode == "market":
+                    new_pack = 0
+                else:
+                    new_pack = 1 if existing["is_packaged"] else 0
+
             new_price = None if clear_price else (float(last_price) if last_price is not None else existing["last_price"])
 
             clean_aliases: list[str] = []
@@ -190,7 +217,8 @@ class CatalogRepoMixin:
                 """
                 UPDATE item_catalog
                 SET normalized_name = ?, display_name = ?, default_qty = ?, default_unit = ?,
-                    category = ?, default_note = ?, aliases_json = ?, is_packaged = ?, last_price = ?
+                    category = ?, default_note = ?, aliases_json = ?, is_packaged = ?,
+                    price_mode = ?, preferred_sku = ?, last_price = ?
                 WHERE id = ?
                 """,
                 (
@@ -202,6 +230,8 @@ class CatalogRepoMixin:
                     new_note,
                     json.dumps(clean_aliases, ensure_ascii=False),
                     new_pack,
+                    new_mode,
+                    new_sku,
                     new_price,
                     entry_id,
                 ),

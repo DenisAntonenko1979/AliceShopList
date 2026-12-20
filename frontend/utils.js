@@ -1,5 +1,5 @@
-const CARD_VERSION = "2.1.0";
-const KNOWN_STORES = ["Magnum", "Small", "Galmart", "Arbuz", "Kaspi", "Metro"];
+const CARD_VERSION = "2.2.0";
+const KNOWN_STORES = ["Magnum", "Small", "Galmart", "Arbuz", "Kaspi", "Metro", "Базар"];
 
 function resizeImageToBase64(file, maxSide = 1400, quality = 0.82) {
   return new Promise((resolve, reject) => {
@@ -95,9 +95,18 @@ function buildStoreLinksLocal(query) {
   return [
     { id: "magnum", name: "Magnum", emoji: "🔴", url: clean ? `https://kaspi.kz/shop/search/?text=${qMag}` : "https://magnum.kz/catalog?city=almaty" },
     { id: "kaspi", name: "Kaspi", emoji: "🛒", url: clean ? `https://kaspi.kz/shop/search/?text=${q}` : "https://kaspi.kz/shop/" },
-    { id: "arbuz", name: "Arbuz.kz", emoji: "🍉", url: clean ? `https://arbuz.kz/ru/almaty/search?q=${q}` : "https://arbuz.kz/ru/almaty" },
-    { id: "small", name: "Small", emoji: "🟢", url: clean ? `https://small.kz/ru/almaty/catalog?q=${q}` : "https://small.kz/ru/almaty" },
+    { id: "arbuz", name: "Arbuz.kz", emoji: "🍉", url: clean ? `https://arbuz.kz/ru/almaty/search/show?q=${q}` : "https://arbuz.kz/ru/almaty" },
+    { id: "galmart", name: "Galmart", emoji: "🟣", url: clean ? `https://galmart.kz/search/?q=${q}` : "https://galmart.kz/" },
   ];
+}
+
+function formatDaysAgo(days) {
+  if (days === null || days === undefined) return "";
+  const n = Number(days);
+  if (!Number.isFinite(n)) return "";
+  if (n <= 0) return "сегодня";
+  if (n === 1) return "вчера";
+  return `${n} дн. назад`;
 }
 
 function renderMiniSparkline(points) {

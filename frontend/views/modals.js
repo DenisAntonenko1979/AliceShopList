@@ -36,6 +36,14 @@ function renderModals(card, ctx) {
                               ${it.is_packaged ? `<span class="store-badge">📦 фасовка</span>` : ""}
                             </div>
                             ${
+                              it.is_packaged
+                                ? `<label class="who-tag" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-top:2px">
+                                    <input type="checkbox" data-rcpt-sku="${idx}" ${it.set_as_sku ? "checked" : ""} />
+                                    <span>⭐ Сделать эталоном семьи (SKU)</span>
+                                  </label>`
+                                : ""
+                            }
+                            ${
                               it.matched_item_name
                                 ? `<div class="rcpt-match">🔗 Совпало со списком: ${escapeHtml(it.matched_item_name)}</div>`
                                 : `<div class="who-tag">➕ Новая позиция в чек/историю</div>`
@@ -108,9 +116,18 @@ function renderModals(card, ctx) {
               <span>Заметка по умолчанию</span>
               <input name="default_note" type="text" placeholder="Бренд, жирность..." value="${escapeHtml(card._editingCatalog.default_note || "")}" />
             </label>
-            <label class="check-opt">
-              <input name="is_packaged" type="checkbox" ${card._editingCatalog.is_packaged ? "checked" : ""} />
-              <span>📦 Заводская упаковка / фасовка (для сравнения цен в аналитике)</span>
+            <label class="field">
+              <span>Режим сравнения в «🏷️ Выгода»</span>
+              <select name="price_mode">
+                <option value="" ${!card._editingCatalog.price_mode ? "selected" : ""}>❓ Не задан (спросить в конвейере)</option>
+                <option value="sku" ${card._editingCatalog.price_mode === "sku" ? "selected" : ""}>⭐ Эталонный бренд / SKU (строго этот продукт)</option>
+                <option value="generic" ${card._editingCatalog.price_mode === "generic" ? "selected" : ""}>🏷️ Общий фасованный (сравнение по ₸/кг и ₸/л)</option>
+                <option value="market" ${card._editingCatalog.price_mode === "market" ? "selected" : ""}>🥬 Базар / развес (без онлайн-сравнения)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>⭐ Эталонный бренд / SKU (для режима «Эталон»)</span>
+              <input name="preferred_sku" type="text" placeholder="Например: Пельмени Барон Говядина 800 г" value="${escapeHtml(card._editingCatalog.preferred_sku || "")}" />
             </label>
             <div class="modal-actions">
               <button id="btn-del-cat-card" type="button" class="btn-danger">🗑 Удалить</button>
@@ -355,12 +372,13 @@ function renderModals(card, ctx) {
                   : `
                     <div class="macro-row">
                       <span class="macro-pill">${card._priceCompareResult.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир по Алматы"}</span>
+                      ${card._priceCompareResult.preferred_sku ? `<span class="sku-badge">⭐ Эталон: ${escapeHtml(card._priceCompareResult.preferred_sku)}</span>` : ""}
                       ${
                         card._priceCompareResult.your_last_price !== null && card._priceCompareResult.your_last_price !== undefined
-                          ? `<span class="macro-pill">🏠 Ваша прошлая цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
+                          ? `<span class="macro-pill">🏠 Ваша цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
                           : ""
                       }
-                      ${card._priceCompareResult.cached ? `<span class="who-tag">⚡ из кеша (12ч)</span>` : ""}
+                      ${card._priceCompareResult.cached ? `<span class="who-tag">⚡ кеш 12ч</span>` : ""}
                     </div>
                     ${card._priceCompareResult.best_deal_summary ? `<div class="menu-desc">${escapeHtml(card._priceCompareResult.best_deal_summary)}</div>` : ""}
                     ${
@@ -391,7 +409,14 @@ function renderModals(card, ctx) {
                                   </div>
                                 </div>
                                 ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
-                                ${off.url ? `<div><a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть предложение ↗</a></div>` : ""}
+                                <div class="deal-actions-row">
+                                  ${off.url ? `<a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть предложение ↗</a>` : `<span></span>`}
+                                  ${
+                                    card._priceCompareResult.catalog_id
+                                      ? `<button class="btn-sku-pick" type="button" data-pick-sku-cat="${card._priceCompareResult.catalog_id}" data-pick-sku-title="${escapeHtml(off.product_title)}">⭐ Наш эталон</button>`
+                                      : ""
+                                  }
+                                </div>
                               </div>
                             `
                               )
