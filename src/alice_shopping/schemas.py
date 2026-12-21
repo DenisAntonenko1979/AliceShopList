@@ -170,3 +170,10 @@ class MagnumPromosBody(BaseModel):
     items: list[str] | None = None
     list_id: int | None = None
     force_refresh: bool = False
+
+
+class FavoriteBrandBody(BaseModel):
+    brand_title: str = Field(min_length=1, max_length=200)
+    product_name: str = Field(default="", max_length=180)
+    catalog_id: int | None = None
+    note: str = Field(default="", max_length=200)

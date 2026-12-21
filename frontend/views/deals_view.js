@@ -2,9 +2,76 @@ function renderDealsTab(card, ctx) {
   const { categories, currency } = ctx;
   const d = card._activeDeals;
   const promos = card._magnumPromos;
+  const favs = card._favoriteBrands || [];
+  const favCount = card._favoritesLoaded ? favs.length : (d?.favorites_count ?? favs.length);
+
+  const dealsSubBar = `
+    <div class="period-pills" style="margin-bottom:12px">
+      <button class="period-pill ${card._dealsSubTab !== "favorites" ? "active" : ""}" data-deals-sub="list">🛒 По списку</button>
+      <button class="period-pill ${card._dealsSubTab === "favorites" ? "active" : ""}" data-deals-sub="favorites">⭐ Избранное (${favCount})</button>
+    </div>
+  `;
+
+  if (card._dealsSubTab === "favorites") {
+    return `
+      ${dealsSubBar}
+      <section class="cat-group">
+        <div class="cat-header">
+          <span class="cat-title">⭐ Избранные марки и товары</span>
+          <span class="cat-badge">${favs.length}</span>
+        </div>
+        <div class="menu-body">
+          <div class="menu-desc">
+            Накидайте сюда любимые марки семьи — при поиске цен ИИ будет проверять их <b>в первую очередь</b>, а потом уже подбирать альтернативы по рейтингу.
+          </div>
+          <form id="add-fav-brand-form" class="quick-row" style="margin-top:8px">
+            <input name="fav_brand" type="text" placeholder="Например: Колбаски говяжьи Беккер 400 г" autocomplete="off" style="flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid var(--divider-color, rgba(128,128,128,0.3));background:var(--primary-background-color, #f5f5f5);color:var(--primary-text-color, #212121);font-size:13px" />
+            <button class="btn-primary" type="submit" style="padding:8px 12px;font-size:13px">⭐ Добавить</button>
+          </form>
+        </div>
+      </section>
+      ${
+        favs.length
+          ? `<section class="cat-group">
+              <div>
+                ${favs
+                  .map(
+                    (f) => `
+                  <div class="deal-card">
+                    <div class="deal-top">
+                      <div class="item-main">
+                        <div class="item-name" style="font-size:15px">⭐ ${escapeHtml(f.brand_title)}</div>
+                        ${f.product_name ? `<div class="who-tag">Для позиции: ${escapeHtml(f.product_name)}</div>` : ""}
+                      </div>
+                      <button class="icon-btn" type="button" data-del-fav="${f.id}" title="Удалить из избранного">🗑</button>
+                    </div>
+                    <div class="deal-actions-row">
+                      <div class="store-links">
+                        ${(f.links || buildStoreLinksLocal(f.brand_title))
+                          .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
+                          .join("")}
+                      </div>
+                      <button class="btn-online-compare" type="button" data-compare-cat="${f.catalog_id || ""}" data-compare-name="${escapeHtml(f.brand_title)}" data-compare-note="" data-compare-mode="sku">
+                        🤖 Цены ИИ
+                      </button>
+                    </div>
+                  </div>
+                `
+                  )
+                  .join("")}
+              </div>
+            </section>`
+          : `<div class="empty-state">
+              <div class="empty-icon">⭐</div>
+              <div class="empty-title">В избранном пока пусто</div>
+              <div class="empty-sub">Добавьте любимые бренды выше или нажмите «⭐ В избранное» на любом варианте в окне поиска цен.</div>
+            </div>`
+      }
+    `;
+  }
 
   if (card._dealsLoading && !d) {
-    return `<div class="empty-state"><div class="empty-title">⏳ Загружаю цены и ссылки по вашему списку...</div></div>`;
+    return `${dealsSubBar}<div class="empty-state"><div class="empty-title">⏳ Загружаю цены и ссылки по вашему списку...</div></div>`;
   }
 
   const listTitle = d?.list?.title || card._state?.current_list?.title || "Текущий список";
@@ -86,6 +153,7 @@ function renderDealsTab(card, ctx) {
 
   if (uncheckedTotal === 0) {
     return `
+      ${dealsSubBar}
       ${headerCard}
       <div class="empty-state">
         <div class="empty-icon">🛒</div>
@@ -239,5 +307,5 @@ function renderDealsTab(card, ctx) {
       </section>`
     : "";
 
-  return `${headerCard}${basketHtml}${shopHtml}${marketHtml}`;
+  return `${dealsSubBar}${headerCard}${basketHtml}${shopHtml}${marketHtml}`;
 }

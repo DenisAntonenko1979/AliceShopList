@@ -734,6 +734,7 @@ class HistoryRepoMixin:
         # Сначала магазины, покрывающие больше позиций, при равенстве — дешевле
         basket_stores.sort(key=lambda x: (-x["matched"], x["total"]))
 
+        favorites_count = len(self.list_favorite_brands(household_id=household_id))
         return {
             "list": active_list,
             "currency": currency,
@@ -742,4 +743,65 @@ class HistoryRepoMixin:
             "market_items": market_items,
             "unclassified_items": unclassified_items,
             "basket_stores": basket_stores,
+            "favorites_count": favorites_count,
         }
+
+    def get_recent_product_purchases(
+        self,
+        product_name: str,
+        *,
+        limit: int = 5,
+        currency: str = "₸",
+        household_id: str = "home",
+    ) -> list[dict[str, Any]]:
+        """Последние реальные покупки этого товара (для блока «Вы раньше брали»)."""
+        norm = normalize_name(product_name)
+        if not norm:
+            return []
+        entries = self.list_history(days=365, limit=2000, household_id=household_id)
+        now_dt = datetime.now(timezone.utc)
+        p_stems = [t for t in norm.split() if len(t) >= 3]
+        out: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str, float]] = set()
+        for e in entries:
+            if e["price"] is None or float(e["price"]) <= 0:
+                continue
+            en = e["normalized_name"]
+            if en != norm and not (p_stems and all(st[:4] in en for st in p_stems)):
+                continue
+            dedup_key = (en, (e["store"] or "").lower(), float(e["price"]))
+            if dedup_key in seen_keys:
+                continue
+            seen_keys.add(dedup_key)
+            up = compute_unit_price(
+                price=e["price"],
+                quantity=e["quantity"],
+                unit=e["unit"],
+                name=e["name"],
+                note=e["note"],
+                currency=currency,
+            )
+            days_ago = None
+            try:
+                dt = datetime.fromisoformat(e["bought_at"])
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                days_ago = max(0, (now_dt - dt).days)
+            except Exception:
+                pass
+            out.append(
+                {
+                    "name": e["name"],
+                    "note": e["note"],
+                    "store": e["store"] or "Магазин",
+                    "price": e["price"],
+                    "quantity": e["quantity"],
+                    "unit": e["unit"],
+                    "unit_price": up.unit_price if up else None,
+                    "base_label": up.base_label if up else f"{currency}/шт",
+                    "days_ago": days_ago,
+                }
+            )
+            if len(out) >= limit:
+                break
+        return out

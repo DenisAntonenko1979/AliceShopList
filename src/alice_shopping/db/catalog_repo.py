@@ -458,3 +458,122 @@ class CatalogRepoMixin:
                     ),
                 )
             self._conn.commit()
+
+    # --- Избранные марки / товары семьи (для приоритетного поиска цен) ---
+
+    @staticmethod
+    def _row_to_favorite_brand(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "catalog_id": int(row["catalog_id"]) if row["catalog_id"] is not None else None,
+            "product_name": str(row["product_name"] or ""),
+            "brand_title": str(row["brand_title"]),
+            "normalized_brand": str(row["normalized_brand"]),
+            "note": str(row["note"] or ""),
+            "created_at": str(row["created_at"]),
+        }
+
+    def list_favorite_brands(self, *, household_id: str = "home") -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM favorite_brands WHERE household_id = ? ORDER BY id DESC",
+                (household_id,),
+            ).fetchall()
+            return [self._row_to_favorite_brand(r) for r in rows]
+
+    def add_favorite_brand(
+        self,
+        *,
+        brand_title: str,
+        product_name: str = "",
+        catalog_id: int | None = None,
+        note: str = "",
+        household_id: str = "home",
+    ) -> dict[str, Any]:
+        clean_brand = (brand_title or "").strip()
+        norm_brand = normalize_name(clean_brand)
+        if not norm_brand:
+            raise ValueError("Пустое название избранного товара")
+        clean_prod = (product_name or "").strip()
+        norm_prod = normalize_name(clean_prod)
+        now = utc_now_iso()
+        with self._lock:
+            existing = self._conn.execute(
+                "SELECT * FROM favorite_brands WHERE household_id = ? AND normalized_brand = ?",
+                (household_id, norm_brand),
+            ).fetchone()
+            if existing:
+                new_cat = catalog_id if catalog_id is not None else existing["catalog_id"]
+                new_prod = clean_prod or existing["product_name"]
+                new_norm_prod = norm_prod or existing["normalized_product"]
+                new_note = note.strip() if note else existing["note"]
+                self._conn.execute(
+                    """
+                    UPDATE favorite_brands
+                    SET catalog_id = ?, product_name = ?, normalized_product = ?, note = ?
+                    WHERE id = ?
+                    """,
+                    (new_cat, new_prod, new_norm_prod, new_note, existing["id"]),
+                )
+                self._conn.commit()
+                row = self._conn.execute("SELECT * FROM favorite_brands WHERE id = ?", (existing["id"],)).fetchone()
+                assert row is not None
+                return self._row_to_favorite_brand(row)
+
+            cur = self._conn.execute(
+                """
+                INSERT INTO favorite_brands
+                    (household_id, catalog_id, product_name, normalized_product, brand_title, normalized_brand, note, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (household_id, catalog_id, clean_prod, norm_prod, clean_brand, norm_brand, (note or "").strip(), now),
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM favorite_brands WHERE id = ?", (cur.lastrowid,)).fetchone()
+            assert row is not None
+            return self._row_to_favorite_brand(row)
+
+    def delete_favorite_brand(self, fav_id: int, *, household_id: str = "home") -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM favorite_brands WHERE id = ? AND household_id = ?",
+                (fav_id, household_id),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def find_matching_favorites(
+        self,
+        product_name: str,
+        *,
+        catalog_id: int | None = None,
+        household_id: str = "home",
+    ) -> list[dict[str, Any]]:
+        """Находит все избранные марки семьи, относящиеся к данному товару."""
+        all_favs = self.list_favorite_brands(household_id=household_id)
+        if not all_favs:
+            return []
+        norm_p = normalize_name(product_name)
+        p_tokens = [stem_ru(t) for t in norm_p.split() if len(t) >= 3]
+        matched: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        for fav in all_favs:
+            is_match = False
+            if catalog_id is not None and fav["catalog_id"] == catalog_id:
+                is_match = True
+            elif norm_p and fav["product_name"] and (
+                normalize_name(fav["product_name"]) == norm_p
+                or stem_ru(normalize_name(fav["product_name"])) == stem_ru(norm_p)
+            ):
+                is_match = True
+            elif p_tokens:
+                brand_stems = [stem_ru(t) for t in fav["normalized_brand"].split() if len(t) >= 3]
+                if brand_stems and all(
+                    any(bs.startswith(pt[:4]) or pt.startswith(bs[:4]) for bs in brand_stems)
+                    for pt in p_tokens
+                ):
+                    is_match = True
+            if is_match and fav["id"] not in seen_ids:
+                seen_ids.add(fav["id"])
+                matched.append(fav)
+        return matched

@@ -296,3 +296,65 @@ def test_active_list_deals_pipeline_3_modes_sku_and_batch_analyze(tmp_path, monk
         assert cat_coffee is not None
         assert cat_coffee["price_mode"] == "sku"
         assert cat_coffee["preferred_sku"] == "Кофе Jacobs Monarch 190 г"
+
+
+def test_favorite_brands_priority_and_past_purchases(tmp_path, monkeypatch):
+    settings = Settings(db_path=str(tmp_path / "shop.db"), mqtt_enabled=False, gemini_api_key="")
+    app = create_app(settings)
+
+    async def fake_call_structured(*, schema_cls, return_sources=False, **_kwargs):
+        assert schema_cls is OnlinePriceComparison
+        res = OnlinePriceComparison(
+            product_query="Колбаски говяжьи",
+            best_deal_summary="Сначала ваши избранные колбаски Беккер, затем альтернативы.",
+            offers=[
+                OnlinePriceOffer(
+                    store="Small",
+                    product_title="Колбаски говяжьи Эконом 400 г",
+                    pack_size_text="400 г",
+                    price=1000,
+                ),
+                OnlinePriceOffer(
+                    store="Magnum",
+                    product_title="Колбаски говяжьи Беккер 400 г",
+                    pack_size_text="400 г",
+                    price=1600,
+                ),
+            ],
+        )
+        return (res, []) if return_sources else res
+
+    monkeypatch.setattr(app.state.ai, "_call_structured", fake_call_structured)
+
+    with TestClient(app) as client:
+        # 1. Реальная покупка в прошлом -> должна появиться в past_purchases («Вы раньше брали»)
+        r_item = client.post("/api/items", json={"name": "Колбаски говяжьи", "quantity": 1, "unit": "уп"})
+        item_id = r_item.json()["item"]["id"]
+        client.patch(f"/api/items/{item_id}", json={"checked": True, "price": 1550, "store": "Magnum"})
+
+        # 2. Добавляем любимую марку в «⭐ Избранное» вручную
+        r_fav = client.post("/api/favorites/brands", json={"brand_title": "Колбаски говяжьи Беккер 400 г"})
+        assert r_fav.status_code == 200
+        fav_id = r_fav.json()["favorite"]["id"]
+
+        r_list = client.get("/api/favorites/brands")
+        assert r_list.status_code == 200
+        assert len(r_list.json()["favorites"]) == 1
+        assert len(r_list.json()["favorites"][0]["links"]) == 4
+
+        # 3. Запрашиваем сравнение цен: Беккер должен встать ПЕРВЫМ (is_favorite=True), несмотря на более высокую цену
+        r_cmp = client.post("/api/prices/compare", json={"product": "Колбаски говяжьи"})
+        assert r_cmp.status_code == 200
+        data = r_cmp.json()
+        assert len(data["past_purchases"]) == 1
+        assert data["past_purchases"][0]["store"] == "Magnum"
+        assert data["past_purchases"][0]["price"] == 1550
+        assert len(data["matched_favorites"]) == 1
+        assert data["offers"][0]["product_title"] == "Колбаски говяжьи Беккер 400 г"
+        assert data["offers"][0]["is_favorite"] is True
+        assert data["offers"][1]["is_favorite"] is False
+
+        # 4. Удаляем из избранного
+        r_del = client.delete(f"/api/favorites/brands/{fav_id}")
+        assert r_del.status_code == 200
+        assert client.get("/api/favorites/brands").json()["favorites"] == []

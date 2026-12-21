@@ -564,30 +564,87 @@ class CulinaryAIService:
             else self.db.find_catalog_entry(clean, household_id=household_id)
         )
         display_name = card["display_name"] if card else clean
+        resolved_cat_id = card["id"] if card else catalog_id
         mode = price_mode or (card["price_mode"] if card else "") or "generic"
         preferred_sku = (card["preferred_sku"] if card else "") or ""
+
+        matched_favorites = self.db.find_matching_favorites(
+            display_name,
+            catalog_id=resolved_cat_id,
+            household_id=household_id,
+        )
+        fav_titles = [f["brand_title"] for f in matched_favorites]
+        past_purchases = self.db.get_recent_product_purchases(
+            display_name,
+            limit=5,
+            currency=self.settings.currency,
+            household_id=household_id,
+        )
 
         if mode == "sku" and preferred_sku:
             full_query = preferred_sku
         else:
             full_query = f"{display_name} {note or (card['default_note'] if card else '')}".strip()
-        cache_key = f"compare:{normalize_name(full_query)}"
+
+        fav_sig = "|".join(sorted(normalize_name(t) for t in fav_titles))
+        cache_key = f"compare:{normalize_name(full_query)}" + (f":fav:{fav_sig}" if fav_sig else "")
+
+        norm_disp_words = {w[:4] for w in normalize_name(display_name).split() if len(w) >= 3}
+
+        def _is_offer_favorite(title: str) -> bool:
+            nt = normalize_name(title)
+            if not nt:
+                return False
+            for ft in fav_titles:
+                nft = normalize_name(ft)
+                if not nft:
+                    continue
+                if nft in nt or nt in nft:
+                    return True
+                # Выделяем отличительные слова бренда (не цифры и не слова из общего названия товара)
+                brand_words = [
+                    w for w in nft.split()
+                    if len(w) >= 3 and not w.isdigit() and w[:4] not in norm_disp_words
+                ]
+                if brand_words:
+                    if all(w[:4] in nt for w in brand_words):
+                        return True
+                else:
+                    ft_words = [w for w in nft.split() if len(w) >= 3 and not w.isdigit()]
+                    if ft_words and all(w[:4] in nt for w in ft_words):
+                        return True
+            return False
 
         if not force_refresh:
             cached = self.db.get_online_cache(cache_key, ttl_hours=12)
             if cached:
                 with self._stats_lock:
                     self._stats["cache_hits"] += 1
-                cached["catalog_id"] = card["id"] if card else catalog_id
+                cached["catalog_id"] = resolved_cat_id
                 cached["price_mode"] = mode
                 cached["preferred_sku"] = preferred_sku
+                cached["matched_favorites"] = matched_favorites
+                cached["past_purchases"] = past_purchases
+                for o in cached.get("offers") or []:
+                    o["is_favorite"] = _is_offer_favorite(o.get("product_title", ""))
                 return cached
 
+        fav_prompt_block = ""
+        if fav_titles:
+            fav_list_str = "; ".join(fav_titles[:5])
+            fav_prompt_block = (
+                f"ПРИОРИТЕТ — ИЗБРАННЫЕ МАРКИ СЕМЬИ: [{fav_list_str}]. "
+                "В ПЕРВУЮ ОЧЕРЕДЬ найди цены именно на эти избранные марки в магазинах Алматы, "
+                "а затем добавь лучшие альтернативы по рейтингу и цене за кг/л. "
+            )
+
         mode_hint = (
+            f"{fav_prompt_block}"
             f"Пользователь ищет КОНКРЕТНЫЙ БРЕНД / МАРКУ: «{full_query}». "
             "Ищи строго этот бренд/продукт в разных магазинах Алматы и сопоставимых фасовках, чтобы сравнить цены на один и тот же товар."
             if (mode == "sku" and preferred_sku)
-            else f"Пользователь ещё НЕ уточнил конкретный бренд для «{full_query}». "
+            else f"{fav_prompt_block}"
+            f"Пользователь ещё НЕ уточнил один бренд для «{full_query}». "
             "Покажи 6-10 популярных в Алматы вариантов — по 2-3 разных бренда/фасовки из разных ценовых сегментов (бюджет / средний / премиум) "
             "в Magnum, Kaspi, Arbuz.kz, Galmart, Small — с точным названием бренда и весом/объёмом упаковки, чтобы пользователь мог выбрать нужную марку или сравнить по цене за кг/л."
         )
@@ -670,12 +727,14 @@ class CulinaryAIService:
                     "shrinkflation_note": calc["shrinkflation_note"],
                     "url": off.url.strip(),
                     "notes": off.notes.strip(),
+                    "is_favorite": _is_offer_favorite(off.product_title.strip()),
                 }
             )
 
-        # Сортируем от самой выгодной честной цены за единицу (при равных — по цене упаковки)
+        # Сначала избранные марки семьи, затем от самой выгодной честной цены за единицу
         offers_out.sort(
             key=lambda o: (
+                0 if o["is_favorite"] else 1,
                 0 if o["unit_price"] is not None else 1,
                 float(o["unit_price"] or 1e12),
                 float(o["price"]),
@@ -684,9 +743,11 @@ class CulinaryAIService:
 
         payload = {
             "product": display_name,
-            "catalog_id": card["id"] if card else catalog_id,
+            "catalog_id": resolved_cat_id,
             "price_mode": mode,
             "preferred_sku": preferred_sku,
+            "matched_favorites": matched_favorites,
+            "past_purchases": past_purchases,
             "query": full_query,
             "city": city,
             "currency": self.settings.currency,

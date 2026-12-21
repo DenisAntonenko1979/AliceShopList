@@ -169,6 +169,23 @@ class BaseDB:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS favorite_brands (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    household_id TEXT NOT NULL DEFAULT 'home',
+                    catalog_id INTEGER,
+                    product_name TEXT NOT NULL DEFAULT '',
+                    normalized_product TEXT NOT NULL DEFAULT '',
+                    brand_title TEXT NOT NULL,
+                    normalized_brand TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_favorite_brands_hh_norm
+                    ON favorite_brands(household_id, normalized_brand);
+                CREATE INDEX IF NOT EXISTS idx_favorite_brands_hh_cat
+                    ON favorite_brands(household_id, catalog_id);
+
                 CREATE INDEX IF NOT EXISTS idx_history_bought_at ON purchase_history(bought_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_history_norm ON purchase_history(normalized_name);
                 CREATE INDEX IF NOT EXISTS idx_history_item_id ON purchase_history(item_id);

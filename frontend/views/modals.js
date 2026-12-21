@@ -382,46 +382,84 @@ function renderModals(card, ctx) {
                     </div>
                     ${card._priceCompareResult.best_deal_summary ? `<div class="menu-desc">${escapeHtml(card._priceCompareResult.best_deal_summary)}</div>` : ""}
                     ${
-                      (card._priceCompareResult.offers || []).length
-                        ? `<div class="ing-list">
-                            ${card._priceCompareResult.offers
+                      (card._priceCompareResult.past_purchases || []).length
+                        ? `<div style="margin:6px 0 8px;padding:8px 10px;border-radius:10px;background:var(--secondary-background-color, rgba(128,128,128,0.08));border:1px solid var(--divider-color, rgba(128,128,128,0.16))">
+                            <div class="section-label" style="margin:0 0 5px">🏠 Вы раньше брали:</div>
+                            ${card._priceCompareResult.past_purchases
                               .map(
-                                (off, idx) => `
-                              <div class="offer-row ${idx === 0 ? "is-best" : ""}">
-                                <div class="offer-head">
-                                  <div>
-                                    <div style="font-size:13px;font-weight:700">
-                                      ${idx === 0 ? "🏆 " : "🏪 "}${escapeHtml(off.store)}
-                                      ${off.is_promo ? `<span class="promo-badge">🔥 Акция${off.discount_pct ? ` -${off.discount_pct}%` : ""}</span>` : ""}
-                                    </div>
-                                    <div style="font-size:13px">${escapeHtml(off.product_title)}</div>
-                                    <div class="who-tag">
-                                      ${off.pack_size_text ? `📦 ${escapeHtml(off.pack_size_text)}` : ""}
-                                      ${off.notes ? ` · ${escapeHtml(off.notes)}` : ""}
-                                    </div>
-                                  </div>
-                                  <div class="deal-price-col">
-                                    <div>
-                                      ${off.old_price ? `<span class="old-price">${escapeHtml(formatMoney(off.old_price, currency))}</span>` : ""}
-                                      <span class="deal-price-big">${escapeHtml(formatMoney(off.price, currency))}</span>
-                                    </div>
-                                    ${off.unit_price ? `<div class="deal-sub-nums"><b>${escapeHtml(Number(off.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(off.base_label)}</b></div>` : ""}
-                                  </div>
+                                (pp) => `
+                              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;padding:3px 0">
+                                <div style="min-width:0">
+                                  <b>${escapeHtml(pp.name)}</b>${pp.note ? ` <span class="who-tag">(${escapeHtml(pp.note)})</span>` : ""}
+                                  <span class="who-tag"> · ${escapeHtml(pp.store)}${pp.days_ago !== null && pp.days_ago !== undefined ? `, ${escapeHtml(formatDaysAgo(pp.days_ago))}` : ""}</span>
                                 </div>
-                                ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
-                                <div class="deal-actions-row">
-                                  ${off.url ? `<a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть товар ↗</a>` : `<span></span>`}
-                                  ${
-                                    card._priceCompareResult.catalog_id
-                                      ? `<button class="btn-sku-pick" type="button" data-pick-sku-cat="${card._priceCompareResult.catalog_id}" data-pick-sku-title="${escapeHtml(off.product_title)}">⭐ Выбрать этот бренд</button>`
-                                      : ""
-                                  }
+                                <div style="white-space:nowrap;font-weight:700">
+                                  ${escapeHtml(formatMoney(pp.price, currency))}${pp.unit_price ? ` <span class="who-tag">(${escapeHtml(Number(pp.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(pp.base_label)})</span>` : ""}
                                 </div>
                               </div>
                             `
                               )
                               .join("")}
                           </div>`
+                        : ""
+                    }
+                    ${
+                      (card._priceCompareResult.offers || []).length
+                        ? (() => {
+                            const allOffers = card._priceCompareResult.offers || [];
+                            const showAll = Boolean(card._compareShowAllOffers);
+                            const visibleOffers = showAll ? allOffers : allOffers.slice(0, 3);
+                            const hiddenCount = Math.max(0, allOffers.length - 3);
+                            return `<div class="ing-list">
+                              ${visibleOffers
+                                .map(
+                                  (off, idx) => `
+                                <div class="offer-row ${idx === 0 ? "is-best" : ""}">
+                                  <div class="offer-head">
+                                    <div>
+                                      <div style="font-size:13px;font-weight:700">
+                                        ${off.is_favorite ? "⭐ " : idx === 0 ? "🏆 " : "🏪 "}${escapeHtml(off.store)}
+                                        ${off.is_favorite ? `<span class="sku-badge" style="margin-left:4px">Избранное</span>` : ""}
+                                        ${off.is_promo ? `<span class="promo-badge">🔥 Акция${off.discount_pct ? ` -${off.discount_pct}%` : ""}</span>` : ""}
+                                      </div>
+                                      <div style="font-size:13px">${escapeHtml(off.product_title)}</div>
+                                      <div class="who-tag">
+                                        ${off.pack_size_text ? `📦 ${escapeHtml(off.pack_size_text)}` : ""}
+                                        ${off.notes ? ` · ${escapeHtml(off.notes)}` : ""}
+                                      </div>
+                                    </div>
+                                    <div class="deal-price-col">
+                                      <div>
+                                        ${off.old_price ? `<span class="old-price">${escapeHtml(formatMoney(off.old_price, currency))}</span>` : ""}
+                                        <span class="deal-price-big">${escapeHtml(formatMoney(off.price, currency))}</span>
+                                      </div>
+                                      ${off.unit_price ? `<div class="deal-sub-nums"><b>${escapeHtml(Number(off.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(off.base_label)}</b></div>` : ""}
+                                    </div>
+                                  </div>
+                                  ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
+                                  <div class="deal-actions-row">
+                                    ${off.url ? `<a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть товар ↗</a>` : `<span></span>`}
+                                    <div style="display:flex;gap:5px;align-items:center">
+                                      ${
+                                        off.is_favorite
+                                          ? `<span class="who-tag">★ В избранном</span>`
+                                          : `<button class="btn-sku-pick" type="button" data-add-fav-title="${escapeHtml(off.product_title)}" data-add-fav-prod="${escapeHtml(card._priceCompareResult.product || "")}" data-add-fav-cat="${card._priceCompareResult.catalog_id || ""}">⭐ В избранное</button>`
+                                      }
+                                    </div>
+                                  </div>
+                                </div>
+                              `
+                                )
+                                .join("")}
+                            </div>
+                            ${
+                              hiddenCount > 0
+                                ? `<button id="btn-toggle-more-offers" class="btn-ghost" type="button" style="width:100%;margin-top:6px">
+                                    ${showAll ? "▲ Свернуть лишние варианты" : `▼ Показать ещё ${hiddenCount} вариантов`}
+                                  </button>`
+                                : ""
+                            }`;
+                          })()
                         : `<div class="empty-state" style="padding:18px"><div class="empty-sub">ИИ не нашёл точных цен — откройте магазины напрямую ниже.</div></div>`
                     }
                     <div class="section-label" style="margin-top:4px">Посмотреть все варианты напрямую в магазине:</div>

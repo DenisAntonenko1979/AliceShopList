@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from ..analytics import guess_is_packaged
 from ..categories import categories_as_dicts
 from ..platforms import KNOWN_STORES, build_store_links
-from ..schemas import AnalyzeListBody, MagnumPromosBody, PriceCompareBody
+from ..schemas import AnalyzeListBody, FavoriteBrandBody, MagnumPromosBody, PriceCompareBody
 from .deps import require_owned_list, resolve_household_id
 
 logger = logging.getLogger(__name__)
@@ -156,3 +156,41 @@ async def check_magnum_promos(request: Request, body: MagnumPromosBody) -> dict[
         logger.exception("check_magnum_promos failed")
         msg = str(exc) or type(exc).__name__
         raise HTTPException(status_code=502, detail=f"Не удалось проверить акции Magnum: {msg}")
+
+
+@router.get("/api/favorites/brands")
+def list_favorite_brands(request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    hh_id = resolve_household_id(request)
+    favs = db.list_favorite_brands(household_id=hh_id)
+    for f in favs:
+        f["links"] = build_store_links(f["brand_title"])
+    return {"favorites": favs}
+
+
+@router.post("/api/favorites/brands")
+def add_favorite_brand(request: Request, body: FavoriteBrandBody) -> dict[str, Any]:
+    db = request.app.state.db
+    hh_id = resolve_household_id(request)
+    try:
+        fav = db.add_favorite_brand(
+            brand_title=body.brand_title,
+            product_name=body.product_name,
+            catalog_id=body.catalog_id,
+            note=body.note,
+            household_id=hh_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    fav["links"] = build_store_links(fav["brand_title"])
+    return {"favorite": fav}
+
+
+@router.delete("/api/favorites/brands/{fav_id}")
+def delete_favorite_brand(request: Request, fav_id: int) -> dict[str, Any]:
+    db = request.app.state.db
+    hh_id = resolve_household_id(request)
+    deleted = db.delete_favorite_brand(fav_id, household_id=hh_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Избранная позиция не найдена")
+    return {"deleted": True, "id": fav_id}

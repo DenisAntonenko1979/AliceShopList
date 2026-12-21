@@ -17,7 +17,11 @@ class AliceShoppingCard extends HTMLElement {
     this._activeDeals = null;
     this._dealsLoading = false;
     this._dealsAnalyzing = false;
+    this._dealsSubTab = "list"; // "list" | "favorites"
+    this._favoriteBrands = [];
+    this._favoritesLoaded = false;
     this._editingBrandCatId = null;
+    this._compareShowAllOffers = false;
     this._menuSubTab = "recipe"; // "recipe" | "holiday" | "favorites" | "nutrition"
     this._recipeQuery = "";
     this._recipeServings = 4;
@@ -609,9 +613,59 @@ class AliceShoppingCard extends HTMLElement {
     }
   }
 
+  async _loadFavoriteBrands(silent = false) {
+    if (!this._isReady()) return;
+    try {
+      const res = await this._api("GET", "favorites/brands");
+      this._favoriteBrands = res.favorites || [];
+      this._favoritesLoaded = true;
+    } catch (err) {
+      if (!silent) this._showToast("Не удалось загрузить избранное");
+    } finally {
+      this._render();
+    }
+  }
+
+  async _handleAddFavoriteBrand({ brandTitle, productName = "", catalogId = null }) {
+    const clean = (brandTitle || "").trim();
+    if (!clean) return;
+    try {
+      await this._api("POST", "favorites/brands", {
+        brand_title: clean,
+        product_name: productName || "",
+        catalog_id: catalogId || null,
+      });
+      this._showToast(`⭐ Добавлено в избранное: ${clean}`);
+      if (this._priceCompareResult && Array.isArray(this._priceCompareResult.offers)) {
+        const low = clean.toLowerCase();
+        this._priceCompareResult.offers.forEach((o) => {
+          if (String(o.product_title || "").toLowerCase() === low) o.is_favorite = true;
+        });
+      }
+      await this._loadFavoriteBrands(true);
+      if (this._activeTab === "deals") this._loadActiveDeals(true);
+    } catch (err) {
+      this._showToast("Не удалось добавить в избранное");
+    }
+  }
+
+  async _handleDeleteFavoriteBrand(favId) {
+    if (!favId) return;
+    try {
+      await this._api("DELETE", `favorites/brands/${favId}`);
+      this._favoriteBrands = (this._favoriteBrands || []).filter((f) => f.id !== favId);
+      this._showToast("Удалено из избранного");
+      this._render();
+      if (this._activeTab === "deals") this._loadActiveDeals(true);
+    } catch (err) {
+      this._showToast("Не удалось удалить из избранного");
+    }
+  }
+
   async _handleCompareOnlinePrice({ catalogId = null, product, note = "", priceMode = "", forceRefresh = false }) {
     if (!product || this._priceCompareLoading) return;
     this._priceCompareTarget = { catalogId, product, note, priceMode };
+    this._compareShowAllOffers = false;
     this._priceCompareLoading = true;
     this._priceCompareResult = null;
     this._render();
@@ -1111,6 +1165,43 @@ class AliceShoppingCard extends HTMLElement {
         this._historySubTab = el.dataset.histSub;
         this._render();
       });
+    });
+    root.querySelectorAll("[data-deals-sub]").forEach((el) => {
+      el.addEventListener("click", () => {
+        this._dealsSubTab = el.dataset.dealsSub || "list";
+        this._render();
+        if (this._dealsSubTab === "favorites") {
+          this._loadFavoriteBrands(true);
+        }
+      });
+    });
+    root.querySelector("#add-fav-brand-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = e.target.querySelector('[name="fav_brand"]');
+      const val = inp?.value?.trim() || "";
+      if (!val) return;
+      if (inp) inp.value = "";
+      this._handleAddFavoriteBrand({ brandTitle: val });
+    });
+    root.querySelectorAll("[data-del-fav]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleDeleteFavoriteBrand(Number(el.dataset.delFav));
+      });
+    });
+    root.querySelectorAll("[data-add-fav-title]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleAddFavoriteBrand({
+          brandTitle: el.dataset.addFavTitle || "",
+          productName: el.dataset.addFavProd || "",
+          catalogId: Number(el.dataset.addFavCat) || null,
+        });
+      });
+    });
+    root.querySelector("#btn-toggle-more-offers")?.addEventListener("click", () => {
+      this._compareShowAllOffers = !this._compareShowAllOffers;
+      this._render();
     });
     root.querySelector("#btn-check-magnum-promos")?.addEventListener("click", () => this._handleCheckMagnumPromos(false));
     root.querySelectorAll("[data-set-mode]").forEach((el) => {
