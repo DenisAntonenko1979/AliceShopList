@@ -169,7 +169,14 @@ function renderModals(card, ctx) {
     : "";
 
   const buyModalHtml = card._buyingItem
-    ? `<div id="buy-modal-backdrop" class="modal-backdrop">
+    ? (() => {
+        const prefillPrice =
+          card._buyingItem.price !== null && card._buyingItem.price !== undefined
+            ? card._buyingItem.price
+            : card._buyingItem.last_price;
+        const noteStoreMatch = String(card._buyingItem.note || "").match(/🏪\s*([^·]+)/);
+        const prefillStore = (noteStoreMatch ? noteStoreMatch[1].trim() : "") || card._lastUsedStore || "";
+        return `<div id="buy-modal-backdrop" class="modal-backdrop">
         <div class="modal">
           <div class="modal-header">
             <span>💰 Куплено: ${escapeHtml(card._buyingItem.name)}</span>
@@ -184,7 +191,7 @@ function renderModals(card, ctx) {
                   type="text"
                   inputmode="decimal"
                   placeholder="Например: 1850"
-                  value="${card._buyingItem.last_price !== null && card._buyingItem.last_price !== undefined ? escapeHtml(card._buyingItem.last_price) : ""}"
+                  value="${prefillPrice !== null && prefillPrice !== undefined ? escapeHtml(prefillPrice) : ""}"
                 />
               </label>
               <label class="field">
@@ -199,17 +206,17 @@ function renderModals(card, ctx) {
             </div>
             <label class="field">
               <span>Магазин (для сравнения цен по сетям)</span>
-              <input name="store" type="text" placeholder="Например: Magnum, Small, Arbuz..." value="${escapeHtml(card._lastUsedStore || "")}" />
+              <input name="store" type="text" placeholder="Например: Magnum, Small, Arbuz..." value="${escapeHtml(prefillStore)}" />
               <div class="store-chips">
                 ${KNOWN_STORES.map(
                   (st) =>
-                    `<button type="button" class="store-chip ${card._lastUsedStore === st ? "active" : ""}" data-store-chip="buy:${escapeHtml(st)}">${escapeHtml(st)}</button>`
+                    `<button type="button" class="store-chip ${prefillStore === st ? "active" : ""}" data-store-chip="buy:${escapeHtml(st)}">${escapeHtml(st)}</button>`
                 ).join("")}
               </div>
             </label>
             ${
-              card._buyingItem.last_price !== null && card._buyingItem.last_price !== undefined
-                ? `<div class="modal-hint">💡 Подставлена прошлая цена (${escapeHtml(formatMoney(card._buyingItem.last_price, currency))}) — можно сразу нажать «Куплено» или поправить.</div>`
+              prefillPrice !== null && prefillPrice !== undefined
+                ? `<div class="modal-hint">💡 Подставлена ориентировочная/прошлая цена (${escapeHtml(formatMoney(prefillPrice, currency))}) — можно сразу нажать «В купленное» или поправить.</div>`
                 : `<div class="modal-hint">💡 Цена попадёт в аналитику расходов и запомнится на будущее.</div>`
             }
             <div class="modal-actions">
@@ -218,7 +225,8 @@ function renderModals(card, ctx) {
             </div>
           </form>
         </div>
-      </div>`
+      </div>`;
+      })()
     : "";
 
   const newListModalHtml = card._newListModal
@@ -439,7 +447,17 @@ function renderModals(card, ctx) {
                                   ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
                                   <div class="deal-actions-row">
                                     ${off.url ? `<a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть товар ↗</a>` : `<span></span>`}
-                                    <div style="display:flex;gap:5px;align-items:center">
+                                    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap">
+                                      <button
+                                        class="btn-primary"
+                                        type="button"
+                                        style="padding:5px 10px;font-size:12px"
+                                        data-apply-offer-item="${card._priceCompareTarget?.itemId || ""}"
+                                        data-apply-offer-title="${escapeHtml(off.product_title)}"
+                                        data-apply-offer-store="${escapeHtml(off.store || "")}"
+                                        data-apply-offer-price="${off.price ?? ""}"
+                                        data-apply-offer-prod="${escapeHtml(card._priceCompareResult.product || "")}"
+                                      >🛒 В список</button>
                                       ${
                                         off.is_favorite
                                           ? `<span class="who-tag">★ В избранном</span>`

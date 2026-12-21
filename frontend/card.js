@@ -666,9 +666,62 @@ class AliceShoppingCard extends HTMLElement {
     }
   }
 
-  async _handleCompareOnlinePrice({ catalogId = null, product, note = "", priceMode = "", forceRefresh = false }) {
+  async _handleApplyOfferToList({ itemId = null, title, store = "", price = null, productName = "" }) {
+    const cleanTitle = (title || "").trim();
+    if (!cleanTitle) return;
+    const currency = this._state?.currency || "₸";
+    const priceNum = price !== null && price !== "" && Number.isFinite(Number(price)) && Number(price) > 0 ? Number(price) : null;
+    const noteParts = [];
+    if (store) noteParts.push(`🏪 ${store}`);
+    if (priceNum !== null) noteParts.push(`~${formatMoney(priceNum, currency)}`);
+    const offerNote = noteParts.join(" · ");
+
+    // Ищем существующую некупленную позицию, чтобы заменить абстрактный товар без дублей
+    const unchecked = (this._state?.items || []).filter((i) => !i.checked);
+    const normStr = (s) => String(s || "").trim().toLowerCase().replace(/ё/g, "е");
+    const normTitle = normStr(cleanTitle);
+    const normProd = normStr(productName);
+
+    let targetId = itemId && unchecked.some((i) => i.id === itemId) ? itemId : null;
+    if (!targetId) {
+      const matched = unchecked.find((i) => {
+        const ni = normStr(i.name);
+        if (!ni) return false;
+        if (ni === normTitle) return true;
+        if (normProd && (ni === normProd || ni.startsWith(normProd) || normProd.startsWith(ni))) return true;
+        const iWords = ni.split(/\s+/).filter((w) => w.length >= 3);
+        return iWords.length > 0 && iWords.every((w) => normTitle.includes(w.slice(0, 4)));
+      });
+      if (matched) targetId = matched.id;
+    }
+
+    try {
+      if (targetId) {
+        const body = { name: cleanTitle };
+        if (offerNote) body.note = offerNote;
+        if (priceNum !== null) body.price = priceNum;
+        await this._api("PATCH", `items/${targetId}`, body);
+        this._showToast(`🛒 В списке обновлено: ${cleanTitle}`);
+      } else {
+        const body = {
+          name: cleanTitle,
+          note: offerNote,
+          list_id: this._selectedListId,
+        };
+        await this._api("POST", "items", body);
+        this._showToast(`🛒 Добавлено в список: ${cleanTitle}`);
+      }
+      this._priceCompareResult = null;
+      await this._loadState(true);
+      if (this._activeTab === "deals") await this._loadActiveDeals(true);
+    } catch (err) {
+      this._showToast("Не удалось обновить товар в списке");
+    }
+  }
+
+  async _handleCompareOnlinePrice({ itemId = null, catalogId = null, product, note = "", priceMode = "", forceRefresh = false }) {
     if (!product || this._priceCompareLoading) return;
-    this._priceCompareTarget = { catalogId, product, note, priceMode };
+    this._priceCompareTarget = { itemId, catalogId, product, note, priceMode };
     this._compareShowAllOffers = false;
     this._priceCompareLoading = true;
     this._priceCompareResult = null;
@@ -1263,10 +1316,32 @@ class AliceShoppingCard extends HTMLElement {
         if (cid) this._handlePickSku(cid, val);
       });
     });
+    root.querySelectorAll("[data-apply-offer-title]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleApplyOfferToList({
+          itemId: Number(el.dataset.applyOfferItem) || null,
+          title: el.dataset.applyOfferTitle || "",
+          store: el.dataset.applyOfferStore || "",
+          price: el.dataset.applyOfferPrice || null,
+          productName: el.dataset.applyOfferProd || "",
+        });
+      });
+    });
+    root.querySelectorAll("[data-fav-to-list-title]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._handleApplyOfferToList({
+          title: el.dataset.favToListTitle || "",
+          productName: el.dataset.favToListProd || "",
+        });
+      });
+    });
     root.querySelectorAll("[data-compare-cat]").forEach((el) => {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
         this._handleCompareOnlinePrice({
+          itemId: Number(el.dataset.compareItemId) || null,
           catalogId: Number(el.dataset.compareCat) || null,
           product: el.dataset.compareName || "",
           note: el.dataset.compareNote || "",

@@ -51,9 +51,14 @@ function renderDealsTab(card, ctx) {
                           .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
                           .join("")}
                       </div>
-                      <button class="btn-online-compare" type="button" data-compare-cat="${f.catalog_id || ""}" data-compare-name="${escapeHtml(f.brand_title)}" data-compare-note="" data-compare-mode="sku">
-                        🤖 Цены ИИ
-                      </button>
+                      <div style="display:flex;gap:5px;align-items:center">
+                        <button class="btn-sku-pick" type="button" data-fav-to-list-title="${escapeHtml(f.brand_title)}" data-fav-to-list-prod="${escapeHtml(f.product_name || "")}">
+                          🛒 В список
+                        </button>
+                        <button class="btn-online-compare" type="button" data-compare-cat="${f.catalog_id || ""}" data-compare-name="${escapeHtml(f.brand_title)}" data-compare-note="" data-compare-mode="sku">
+                          🤖 Цены ИИ
+                        </button>
+                      </div>
                     </div>
                   </div>
                 `
@@ -214,12 +219,17 @@ function renderDealsTab(card, ctx) {
               const ob = p.online_best;
               const onlineBestHtml = ob
                 ? `<div class="online-best-box">
-                    <div>
+                    <div style="min-width:0">
                       <b>${ob.grounded ? "🌐" : "💡"} ИИ нашёл: ${escapeHtml(ob.store)}</b> — ${escapeHtml(ob.product_title)}
                       ${ob.is_promo ? `<span class="promo-badge">🔥 Акция${ob.discount_pct ? ` -${ob.discount_pct}%` : ""}</span>` : ""}
                     </div>
-                    <div style="font-weight:800;white-space:nowrap">
-                      ${escapeHtml(formatMoney(ob.price, currency))}${ob.unit_price ? ` · ${escapeHtml(Number(ob.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(ob.base_label)}` : ""}
+                    <div style="display:flex;align-items:center;gap:6px;white-space:nowrap">
+                      <span style="font-weight:800">${escapeHtml(formatMoney(ob.price, currency))}${ob.unit_price ? ` · ${escapeHtml(Number(ob.unit_price).toLocaleString("ru-RU"))} ${escapeHtml(ob.base_label)}` : ""}</span>
+                      ${
+                        p.item_id && ob.product_title
+                          ? `<button class="btn-sku-pick" type="button" data-apply-offer-item="${p.item_id}" data-apply-offer-title="${escapeHtml(ob.product_title)}" data-apply-offer-store="${escapeHtml(ob.store || "")}" data-apply-offer-price="${ob.price ?? ""}" data-apply-offer-prod="${escapeHtml(p.name || "")}" title="Заменить позицию в списке покупок на этот товар">🛒 В список</button>`
+                          : ""
+                      }
                     </div>
                   </div>`
                 : "";
@@ -263,7 +273,7 @@ function renderDealsTab(card, ctx) {
                           ? `<button class="btn-ghost" type="button" data-edit-brand-cat="${p.catalog_id}" title="Уточнить конкретную марку или вес для поиска">${hasBrand ? "✏️" : "✏️ Бренд"}</button>`
                           : ""
                       }
-                      <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id || ""}" data-compare-name="${escapeHtml(p.name)}" data-compare-note="${escapeHtml(p.note || "")}" data-compare-mode="${escapeHtml(p.price_mode || "")}">
+                      <button class="btn-online-compare" type="button" data-compare-item-id="${p.item_id || ""}" data-compare-cat="${p.catalog_id || ""}" data-compare-name="${escapeHtml(p.name)}" data-compare-note="${escapeHtml(p.note || "")}" data-compare-mode="${escapeHtml(p.price_mode || "")}">
                         🤖 Цены ИИ
                       </button>
                     </div>
