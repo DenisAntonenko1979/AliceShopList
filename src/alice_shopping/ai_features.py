@@ -227,7 +227,14 @@ class CulinaryAIService:
             )
             parsed = schema_cls.model_validate_json(interaction.output_text or "{}")
         except Exception as exc:
-            if not use_google_search:
+            err_l = str(exc).lower()
+            if (
+                not use_google_search
+                or "429" in err_l
+                or "too_many_requests" in err_l
+                or "resource_exhausted" in err_l
+                or "quota" in err_l
+            ):
                 raise
             # Некоторые модели/версии не совмещают tools + response_format — запрашиваем строгий JSON в промпте
             logger.info("Structured + google_search fallback for %s (%s)", model, exc)
@@ -612,7 +619,7 @@ class CulinaryAIService:
                 system_instruction=sys_prompt,
                 input_data=prompt,
                 schema_cls=OnlinePriceComparison,
-                per_model_timeout=18.0,
+                per_model_timeout=25.0,
                 use_google_search=True,
                 return_sources=True,
             )
@@ -631,7 +638,7 @@ class CulinaryAIService:
                 system_instruction=fallback_sys,
                 input_data=prompt,
                 schema_cls=OnlinePriceComparison,
-                per_model_timeout=15.0,
+                per_model_timeout=25.0,
                 use_google_search=False,
             )
 
