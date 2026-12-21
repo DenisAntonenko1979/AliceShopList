@@ -111,6 +111,7 @@ AliceShopList/
 | `item_catalog` | Единые «Карточки продуктов» | `normalized_name` (UNIQUE), `display_name`, `default_qty`, `default_unit`, `category`, `default_note`, `last_price`, `kcal_100g`, `protein_100g`, `fat_100g`, `carbs_100g`, `aliases_json`, `is_packaged`, `price_mode` (`sku`/`generic`/`market`), `preferred_sku`, `use_count` |
 | `purchase_history` | Журнал всех покупок для аналитики | `id`, `list_id`, `item_id`, `name`, `normalized_name`, `quantity`, `unit`, `category`, `note`, `price`, `store`, `added_by`, `source`, `bought_at` |
 | `recipes` | Избранные рецепты | `id`, `household_id`, `title`, `description`, `servings`, `prep_minutes`, `kcal_per_serving`, `kcal_per_100g`, `protein_g`, `fat_g`, `carbs_g`, `estimated_cost`, `ingredients_json`, `steps_json` |
+| `favorite_brands` | Избранные марки и товары семьи (приоритет в поиске цен) | `id`, `household_id`, `catalog_id`, `product_name`, `normalized_product`, `brand_title`, `normalized_brand`, `note`, `created_at` |
 | `online_price_cache` | Кеш онлайн-цен и акций (TTL 12 ч) | `cache_key`, `payload_json`, `fetched_at` |
 | `meta` | Служебные метаданные | `version` (инкрементируется при каждом изменении для реалтайм-синка UI) |
 
@@ -132,7 +133,7 @@ AliceShopList/
 | :--- | :--- |
 | `GET /health` | Статус сервиса, версия списка, число некупленных позиций и статистика вызовов ИИ (`ai`) |
 | `POST /alice/webhook` | Обработчик запросов Яндекс Диалогов |
-| `GET /api/state?list_id=` | Полное состояние дашборда (активные списки, товары, частые, каталог, отделы) |
+| `GET /api/state?list_id=` | Полное состояние дашборда (активные списки, товары, частые, каталог, `favorite_brands`, отделы) |
 | `GET/POST /api/lists` | Список походов / создание нового списка (с опцией закрытия и переноса остатков) |
 | `PATCH /api/lists/{id}` | Переименование списка |
 | `POST /api/lists/{id}/complete` | Закрытие похода в архив чеков |
@@ -155,7 +156,8 @@ AliceShopList/
 | `GET /api/deals/active` | Конвейер «Выгода СЕЙЧАС» от некупленных позиций активного списка (Супермаркет SKU/Общий, Базар, Новые + сводка корзины) |
 | `POST /api/prices/analyze-list` | Пакетный анализ всех супермаркетных позиций активного списка (с 12ч кешем) |
 | `GET /api/analytics/packaged` | Аналитика честной цены за кг/л/шт и шринкфляции СТРОГО для фасованных товаров (`is_packaged=true`) |
-| `POST /api/prices/compare` | Онлайн-сравнение цен фасованного товара в Алматы (Magnum, Kaspi, Arbuz, Small) через Gemini Google Search |
+| `POST /api/prices/compare` | Онлайн-сравнение цен товара в Алматы (приоритет избранных марок + `past_purchases` «Вы раньше брали» + 6–10 вариантов) |
+| `GET/POST/DELETE /api/favorites/brands` | Управление списком «⭐ Избранное» (любимые марки семьи для приоритетного поиска цен и добавления в список) |
 | `POST /api/prices/magnum-promos` | Проверка актуальных акций и скидок Magnum.kz по текущему списку и фасованным карточкам |
 | `GET /api/platforms/links` | Прямые 1-тап ссылки на поиск товара на Magnum/Kaspi/Arbuz/Small |
 | `POST /api/telegram/sync` | Немедленное обновление живого поста или создание нового поста (`force_new`) |
