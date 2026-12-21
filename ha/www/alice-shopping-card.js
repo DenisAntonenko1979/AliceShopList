@@ -1513,7 +1513,7 @@ function renderDealsTab(card, ctx) {
                         <div class="item-name" style="font-size:15px">⭐ ${escapeHtml(f.brand_title)}</div>
                         ${f.product_name ? `<div class="who-tag">Для позиции: ${escapeHtml(f.product_name)}</div>` : ""}
                       </div>
-                      <button class="icon-btn" type="button" data-del-fav="${f.id}" title="Удалить из избранного">🗑</button>
+                      <button class="icon-btn" type="button" data-del-fav-brand="${f.id}" title="Удалить из избранного">🗑</button>
                     </div>
                     <div class="deal-actions-row">
                       <div class="store-links">
@@ -4039,10 +4039,10 @@ class AliceShoppingCard extends HTMLElement {
       if (inp) inp.value = "";
       this._handleAddFavoriteBrand({ brandTitle: val });
     });
-    root.querySelectorAll("[data-del-fav]").forEach((el) => {
+    root.querySelectorAll("[data-del-fav-brand]").forEach((el) => {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._handleDeleteFavoriteBrand(Number(el.dataset.delFav));
+        this._handleDeleteFavoriteBrand(Number(el.dataset.delFavBrand));
       });
     });
     root.querySelectorAll("[data-add-fav-title]").forEach((el) => {

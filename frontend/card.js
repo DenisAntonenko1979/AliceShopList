@@ -1187,10 +1187,10 @@ class AliceShoppingCard extends HTMLElement {
       if (inp) inp.value = "";
       this._handleAddFavoriteBrand({ brandTitle: val });
     });
-    root.querySelectorAll("[data-del-fav]").forEach((el) => {
+    root.querySelectorAll("[data-del-fav-brand]").forEach((el) => {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
-        this._handleDeleteFavoriteBrand(Number(el.dataset.delFav));
+        this._handleDeleteFavoriteBrand(Number(el.dataset.delFavBrand));
       });
     });
     root.querySelectorAll("[data-add-fav-title]").forEach((el) => {
