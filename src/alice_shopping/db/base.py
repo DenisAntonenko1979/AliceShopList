@@ -186,6 +186,17 @@ class BaseDB:
                 CREATE INDEX IF NOT EXISTS idx_favorite_brands_hh_cat
                     ON favorite_brands(household_id, catalog_id);
 
+                CREATE TABLE IF NOT EXISTS ai_token_usage (
+                    day_utc TEXT NOT NULL,
+                    feature TEXT NOT NULL DEFAULT 'unknown',
+                    model TEXT NOT NULL DEFAULT '',
+                    calls INTEGER NOT NULL DEFAULT 0,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (day_utc, feature, model)
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_history_bought_at ON purchase_history(bought_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_history_norm ON purchase_history(normalized_name);
                 CREATE INDEX IF NOT EXISTS idx_history_item_id ON purchase_history(item_id);

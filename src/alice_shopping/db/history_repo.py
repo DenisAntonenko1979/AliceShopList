@@ -805,3 +805,86 @@ class HistoryRepoMixin:
             if len(out) >= limit:
                 break
         return out
+
+    # --- Учёт расхода токенов Gemini (только для статистики в /health и БД) ---
+
+    def record_ai_usage(
+        self,
+        *,
+        feature: str = "unknown",
+        model: str = "",
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+        total_tokens: int = 0,
+    ) -> None:
+        day_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        inp = max(0, int(input_tokens or 0))
+        outp = max(0, int(output_tokens or 0))
+        tot = max(inp + outp, int(total_tokens or 0))
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO ai_token_usage (day_utc, feature, model, calls, input_tokens, output_tokens, total_tokens)
+                VALUES (?, ?, ?, 1, ?, ?, ?)
+                ON CONFLICT(day_utc, feature, model) DO UPDATE SET
+                    calls = calls + 1,
+                    input_tokens = input_tokens + excluded.input_tokens,
+                    output_tokens = output_tokens + excluded.output_tokens,
+                    total_tokens = total_tokens + excluded.total_tokens
+                """,
+                (day_utc, feature or "unknown", model or "", inp, outp, tot),
+            )
+            self._conn.commit()
+
+    def get_ai_usage_summary(self) -> dict[str, Any]:
+        today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        with self._lock:
+            t_row = self._conn.execute(
+                """
+                SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(input_tokens), 0),
+                       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0)
+                FROM ai_token_usage WHERE day_utc = ?
+                """,
+                (today_utc,),
+            ).fetchone()
+            a_row = self._conn.execute(
+                """
+                SELECT COALESCE(SUM(calls), 0), COALESCE(SUM(input_tokens), 0),
+                       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0)
+                FROM ai_token_usage
+                """
+            ).fetchone()
+            feat_rows = self._conn.execute(
+                """
+                SELECT feature, COALESCE(SUM(calls), 0), COALESCE(SUM(input_tokens), 0),
+                       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(total_tokens), 0)
+                FROM ai_token_usage
+                GROUP BY feature
+                ORDER BY SUM(total_tokens) DESC
+                """
+            ).fetchall()
+
+        return {
+            "today_utc": today_utc,
+            "today": {
+                "calls": int(t_row[0]),
+                "input_tokens": int(t_row[1]),
+                "output_tokens": int(t_row[2]),
+                "total_tokens": int(t_row[3]),
+            },
+            "all_time": {
+                "calls": int(a_row[0]),
+                "input_tokens": int(a_row[1]),
+                "output_tokens": int(a_row[2]),
+                "total_tokens": int(a_row[3]),
+            },
+            "by_feature": {
+                str(r[0]): {
+                    "calls": int(r[1]),
+                    "input_tokens": int(r[2]),
+                    "output_tokens": int(r[3]),
+                    "total_tokens": int(r[4]),
+                }
+                for r in feat_rows
+            },
+        }

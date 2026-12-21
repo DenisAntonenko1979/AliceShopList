@@ -180,7 +180,7 @@ class CulinaryAIService:
         with self._stats_lock:
             ok = self._stats["calls_ok"]
             avg_ms = round(self._stats["total_latency_ms"] / ok, 1) if ok > 0 else 0.0
-            return {
+            base = {
                 "enabled": self._client is not None,
                 "calls_total": self._stats["calls_total"],
                 "calls_ok": ok,
@@ -190,6 +190,11 @@ class CulinaryAIService:
                 "last_model": self._stats["last_model"],
                 "last_error": self._stats["last_error"],
             }
+        try:
+            base["tokens"] = self.db.get_ai_usage_summary()
+        except Exception:
+            pass
+        return base
 
     def _ensure_client(self):
         if self._client is None:
@@ -264,7 +269,26 @@ class CulinaryAIService:
                     if url and url not in seen_urls:
                         seen_urls.add(url)
                         sources.append({"title": title or url, "url": url})
-        return parsed, sources
+
+        usage_obj = getattr(interaction, "usage", None)
+        usage_dict = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+        if usage_obj is not None:
+            def _u(keys: tuple[str, ...]) -> int:
+                for k in keys:
+                    val = usage_obj.get(k) if isinstance(usage_obj, dict) else getattr(usage_obj, k, None)
+                    if val is not None:
+                        try:
+                            return int(val)
+                        except (TypeError, ValueError):
+                            pass
+                return 0
+
+            inp_t = _u(("total_input_tokens", "input_tokens", "prompt_token_count"))
+            out_t = _u(("total_output_tokens", "output_tokens", "candidates_token_count"))
+            tot_t = _u(("total_tokens", "total_token_count")) or (inp_t + out_t)
+            usage_dict = {"input_tokens": inp_t, "output_tokens": out_t, "total_tokens": tot_t}
+
+        return parsed, sources, usage_dict
 
     async def _call_structured(
         self,
@@ -276,6 +300,7 @@ class CulinaryAIService:
         per_model_timeout: float = 18.0,
         use_google_search: bool = False,
         return_sources: bool = False,
+        feature: str = "unknown",
     ) -> Any:
         # Цепочка фолбэков: при 503/таймауте быстро переключаемся на следующую модель
         candidates: list[str] = []
@@ -290,7 +315,7 @@ class CulinaryAIService:
         started = time.perf_counter()
         for m in candidates:
             try:
-                result, sources = await asyncio.wait_for(
+                result, sources, usage = await asyncio.wait_for(
                     asyncio.to_thread(
                         self._call_single_model_sync,
                         model=m,
@@ -307,6 +332,16 @@ class CulinaryAIService:
                     self._stats["total_latency_ms"] += elapsed_ms
                     self._stats["last_model"] = m
                     self._stats["last_error"] = None
+                try:
+                    self.db.record_ai_usage(
+                        feature=feature,
+                        model=m,
+                        input_tokens=usage.get("input_tokens", 0),
+                        output_tokens=usage.get("output_tokens", 0),
+                        total_tokens=usage.get("total_tokens", 0),
+                    )
+                except Exception as rec_exc:
+                    logger.debug("record_ai_usage failed: %s", rec_exc)
                 return (result, sources) if return_sources else result
             except Exception as exc:
                 last_err = exc
@@ -331,6 +366,7 @@ class CulinaryAIService:
             system_instruction=sys_prompt,
             input_data=prompt,
             schema_cls=GeneratedRecipe,
+            feature="recipe",
         )
         return {
             "title": res.title,
@@ -375,6 +411,7 @@ class CulinaryAIService:
             input_data=prompt,
             schema_cls=GeneratedHolidayMenu,
             per_model_timeout=25.0,
+            feature="holiday_menu",
         )
         dishes_out = []
         for d in res.dishes:
@@ -431,6 +468,7 @@ class CulinaryAIService:
             input_data=f"Продукт: {clean}",
             schema_cls=NutritionInfo,
             per_model_timeout=timeout or 10.0,
+            feature="nutrition",
         )
 
         self.db.save_catalog_nutrition(
@@ -481,6 +519,7 @@ class CulinaryAIService:
             input_data=input_blocks,
             schema_cls=ReceiptScanResult,
             per_model_timeout=25.0,
+            feature="receipt_scan",
         )
 
         # Сопоставляем строки чека с некупленными товарами текущего активного списка
@@ -679,6 +718,7 @@ class CulinaryAIService:
                 per_model_timeout=25.0,
                 use_google_search=True,
                 return_sources=True,
+                feature="price_compare_search",
             )
             grounded = True
         except Exception as exc:
@@ -697,6 +737,7 @@ class CulinaryAIService:
                 schema_cls=OnlinePriceComparison,
                 per_model_timeout=25.0,
                 use_google_search=False,
+                feature="price_compare",
             )
 
         offers_out: list[dict[str, Any]] = []
@@ -825,6 +866,7 @@ class CulinaryAIService:
                 per_model_timeout=18.0,
                 use_google_search=True,
                 return_sources=True,
+                feature="magnum_promos_search",
             )
             grounded = True
         except Exception as exc:
@@ -843,6 +885,7 @@ class CulinaryAIService:
                 schema_cls=MagnumPromosResult,
                 per_model_timeout=15.0,
                 use_google_search=False,
+                feature="magnum_promos",
             )
 
         promos_out = []
