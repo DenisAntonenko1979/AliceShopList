@@ -78,15 +78,15 @@ function renderListTab(card, ctx) {
                 </div>
               </div>
               <button
-                class="icon-mini"
+                class="step-btn"
                 type="button"
                 data-toggle-fav-name="${escapeHtml(favTitle)}"
                 data-toggle-fav-prod="${escapeHtml(it.name || "")}"
                 data-fav-id="${matchedFav ? matchedFav.id : ""}"
                 title="${matchedFav ? "Убрать из избранного" : "Добавить в избранное"}"
                 aria-label="${matchedFav ? "Убрать из избранного" : "Добавить в избранное"}"
-                style="font-size:17px;opacity:${matchedFav ? "1" : "0.45"};padding:4px 5px"
-              >${matchedFav ? "⭐" : "☆"}</button>
+                style="font-size:16px;margin-right:4px;color:${matchedFav ? "#ffd54f" : "var(--primary-text-color, #e0f7fa)"};border-color:${matchedFav ? "rgba(255,213,79,0.75)" : "var(--divider-color, rgba(128,128,128,0.35))"};opacity:${matchedFav ? "1" : "0.8"}"
+              >${matchedFav ? "★" : "☆"}</button>
               <div class="stepper">
                 <button class="step-btn" data-dec-id="${it.id}" aria-label="Уменьшить">−</button>
                 <button class="qty-pill" data-edit-id="${it.id}" title="Нажмите для правки деталей">
