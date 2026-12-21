@@ -40,6 +40,17 @@ function renderListTab(card, ctx) {
     }
   }
 
+  const favs = card._favoriteBrands || card._state?.favorite_brands || [];
+  const findFavForItem = (it) => {
+    const label = `${it.name || ""} ${it.note || ""}`.trim().toLowerCase().replace(/ё/g, "е");
+    const nameOnly = (it.name || "").trim().toLowerCase().replace(/ё/g, "е");
+    return favs.find((f) => {
+      const fb = (f.brand_title || "").trim().toLowerCase().replace(/ё/g, "е");
+      const fp = (f.product_name || "").trim().toLowerCase().replace(/ё/g, "е");
+      return fb === label || fb === nameOnly || (fp && fp === nameOnly);
+    });
+  };
+
   const activeHtml = grouped.length
     ? grouped
         .map(
@@ -51,8 +62,10 @@ function renderListTab(card, ctx) {
         </div>
         <div class="item-list">
           ${catItems
-            .map(
-              (it) => `
+            .map((it) => {
+              const matchedFav = findFavForItem(it);
+              const favTitle = `${it.name || ""}${it.note ? ` ${it.note}` : ""}`.trim();
+              return `
             <div class="item-row">
               <button class="check-btn" data-toggle-id="${it.id}" title="Отметить купленным" aria-label="Куплено">
                 <span class="check-circle"></span>
@@ -64,6 +77,16 @@ function renderListTab(card, ctx) {
                   <span class="who-tag">${it.source === "alice" ? "🎙️" : "👤"} ${escapeHtml(it.added_by)}</span>
                 </div>
               </div>
+              <button
+                class="icon-mini"
+                type="button"
+                data-toggle-fav-name="${escapeHtml(favTitle)}"
+                data-toggle-fav-prod="${escapeHtml(it.name || "")}"
+                data-fav-id="${matchedFav ? matchedFav.id : ""}"
+                title="${matchedFav ? "Убрать из избранного" : "Добавить в избранное"}"
+                aria-label="${matchedFav ? "Убрать из избранного" : "Добавить в избранное"}"
+                style="font-size:17px;opacity:${matchedFav ? "1" : "0.45"};padding:4px 5px"
+              >${matchedFav ? "⭐" : "☆"}</button>
               <div class="stepper">
                 <button class="step-btn" data-dec-id="${it.id}" aria-label="Уменьшить">−</button>
                 <button class="qty-pill" data-edit-id="${it.id}" title="Нажмите для правки деталей">
@@ -72,8 +95,8 @@ function renderListTab(card, ctx) {
                 <button class="step-btn" data-inc-id="${it.id}" aria-label="Увеличить">+</button>
               </div>
             </div>
-          `
-            )
+          `;
+            })
             .join("")}
         </div>
       </section>
@@ -146,7 +169,7 @@ function renderListTab(card, ctx) {
       ? `<button id="btn-go-deals" type="button" class="pipeline-cta">
           <div>
             <div class="pipeline-cta-title">🏷️ Где выгоднее купить этот список (${unchecked.length} поз.)?</div>
-            <div class="pipeline-cta-sub">Открыть конвейер: эталонные бренды, ₸/кг, базар и витрины Алматы</div>
+            <div class="pipeline-cta-sub">Ваши прошлые цены, избранные марки, магазины Алматы и ИИ-поиск</div>
           </div>
           <span style="font-size:16px">→</span>
         </button>`

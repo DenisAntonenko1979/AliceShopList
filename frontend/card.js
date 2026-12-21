@@ -180,6 +180,10 @@ class AliceShoppingCard extends HTMLElement {
       const qs = this._selectedListId ? `?list_id=${this._selectedListId}` : "";
       const data = await this._api("GET", `state${qs}`);
       this._state = data;
+      if (Array.isArray(data?.favorite_brands)) {
+        this._favoriteBrands = data.favorite_brands;
+        this._favoritesLoaded = true;
+      }
       if (data?.current_list?.id) {
         this._selectedListId = data.current_list.id;
       }
@@ -1475,6 +1479,21 @@ class AliceShoppingCard extends HTMLElement {
         const id = Number(el.dataset.decId);
         const item = (this._state?.items || []).find((i) => i.id === id);
         if (item) this._handleStepQty(item, -1);
+      });
+    });
+
+    root.querySelectorAll("[data-toggle-fav-name]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const favId = Number(el.dataset.favId);
+        if (favId) {
+          this._handleDeleteFavoriteBrand(favId);
+        } else {
+          this._handleAddFavoriteBrand({
+            brandTitle: el.dataset.toggleFavName || "",
+            productName: el.dataset.toggleFavProd || "",
+          });
+        }
       });
     });
 

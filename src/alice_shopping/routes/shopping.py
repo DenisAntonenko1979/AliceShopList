@@ -74,6 +74,7 @@ def get_state(request: Request, list_id: int | None = Query(default=None)) -> di
     items = db.list_items(include_checked=True, list_id=current_list["id"], household_id=hh_id)
     frequent = db.list_frequent_catalog(limit=16, exclude_active=True, list_id=current_list["id"], household_id=hh_id)
     catalog_all = db.list_all_catalog(limit=200, household_id=hh_id)
+    fav_brands = db.list_favorite_brands(household_id=hh_id)
     return {
         "version": db.get_version(),
         "skill_name": cfg.alice_skill_name,
@@ -86,6 +87,7 @@ def get_state(request: Request, list_id: int | None = Query(default=None)) -> di
         "items": items,
         "frequent": frequent,
         "catalog": catalog_all,
+        "favorite_brands": fav_brands,
         "unchecked_count": sum(1 for it in items if not it["checked"]),
         "checked_count": sum(1 for it in items if it["checked"]),
     }
