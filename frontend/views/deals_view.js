@@ -4,30 +4,31 @@ function renderDealsTab(card, ctx) {
   const promos = card._magnumPromos;
 
   if (card._dealsLoading && !d) {
-    return `<div class="empty-state"><div class="empty-title">⏳ Готовлю конвейер выгоды по вашему списку...</div></div>`;
+    return `<div class="empty-state"><div class="empty-title">⏳ Загружаю цены и ссылки по вашему списку...</div></div>`;
   }
 
   const listTitle = d?.list?.title || card._state?.current_list?.title || "Текущий список";
   const uncheckedTotal = d?.unchecked_total ?? 0;
-  const superItems = d?.supermarket_items || [];
+  // Объединяем супермаркетные и новые (без режима) товары в один понятный список —
+  // не заставляем пользователя вручную классифицировать каждый новый товар.
+  const shopItems = [...(d?.supermarket_items || []), ...(d?.unclassified_items || [])];
   const marketItems = d?.market_items || [];
-  const unclassItems = d?.unclassified_items || [];
   const basketStores = d?.basket_stores || [];
   const cats = d?.categories || categories;
 
   const headerCard = `
     <section class="cat-group">
       <div class="cat-header">
-        <span class="cat-title">🏷️ Конвейер выгоды: ${escapeHtml(listTitle)}</span>
+        <span class="cat-title">🏷️ Цены и скидки: ${escapeHtml(listTitle)}</span>
         <span class="cat-badge">${uncheckedTotal} к покупке</span>
       </div>
       <div class="menu-body">
         <div class="menu-desc">
-          Анализируем <b>только текущий активный список</b> до похода: ⭐ эталонные бренды, 🏷️ общие фасовки по ₸/кг и ₸/л, а 🥬 базар — отдельно с ориентиром вашей обычной цены.
+          Здесь ваши прошлые цены из чеков, быстрый поиск в магазинах Алматы в 1 клик и ориентир цен через ИИ.
         </div>
         <div class="menu-actions" style="margin-bottom:${promos ? "10px" : "0"}">
-          <button id="btn-analyze-active-list" class="btn-primary" type="button" ${card._dealsAnalyzing || superItems.length === 0 ? "disabled" : ""}>
-            ${card._dealsAnalyzing ? "⏳ Анализирую список..." : `🚀 Где дешевле сейчас (${superItems.length})`}
+          <button id="btn-analyze-active-list" class="btn-primary" type="button" ${card._dealsAnalyzing || shopItems.length === 0 ? "disabled" : ""}>
+            ${card._dealsAnalyzing ? "⏳ Ищу цены через ИИ..." : `🤖 Найти цены через ИИ (${shopItems.length})`}
           </button>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button id="btn-check-magnum-promos" class="btn-ghost" type="button" ${card._magnumPromosLoading ? "disabled" : ""}>
@@ -40,7 +41,7 @@ function renderDealsTab(card, ctx) {
           promos
             ? `
               <div class="macro-row" style="margin-top:8px">
-                <span class="macro-pill">${promos.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир Magnum Алматы"}</span>
+                <span class="macro-pill">${promos.grounded ? "🌐 Поиск Google" : "💡 Ориентир Magnum Алматы"}</span>
                 <span class="macro-pill">${escapeHtml(promos.summary || "Готово")}</span>
                 ${promos.cached ? `<span class="who-tag">⚡ кеш 12ч</span>` : ""}
               </div>
@@ -88,8 +89,8 @@ function renderDealsTab(card, ctx) {
       ${headerCard}
       <div class="empty-state">
         <div class="empty-icon">🛒</div>
-        <div class="empty-title">Активный список пуст — нечего сравнивать</div>
-        <div class="empty-sub">Добавьте товары через Алису или на вкладке «🛒 Список», и конвейер сразу разложит их по магазинам и ценам.</div>
+        <div class="empty-title">Список покупок пуст</div>
+        <div class="empty-sub">Добавьте товары через Алису или на вкладке «🛒 Список» — здесь сразу появятся цены и ссылки на магазины.</div>
       </div>
     `;
   }
@@ -97,8 +98,8 @@ function renderDealsTab(card, ctx) {
   const basketHtml = basketStores.length
     ? `<section class="cat-group">
         <div class="cat-header">
-          <span class="cat-title">🧺 Сводка по текущему списку (супермаркеты)</span>
-          <span class="cat-badge">${superItems.length} поз.</span>
+          <span class="cat-title">🧺 Примерная сумма корзины</span>
+          <span class="cat-badge">${shopItems.length} поз.</span>
         </div>
         <div class="basket-grid">
           ${basketStores
@@ -117,51 +118,21 @@ function renderDealsTab(card, ctx) {
       </section>`
     : "";
 
-  const unclassHtml = unclassItems.length
+  const shopHtml = shopItems.length
     ? `<section class="cat-group">
         <div class="cat-header">
-          <span class="cat-title">❓ Выберите режим для новых товаров (1 раз — запомнится)</span>
-          <span class="cat-badge">${unclassItems.length}</span>
-        </div>
-        <div class="item-list">
-          ${unclassItems
-            .map((it) => {
-              const meta = cats.find((x) => x.id === it.category) || { emoji: "📦" };
-              return `
-                <div class="deal-card">
-                  <div class="deal-top">
-                    <div class="item-main">
-                      <div class="item-name" style="font-size:15px">${escapeHtml(meta.emoji)} ${escapeHtml(it.name)} <span class="who-tag">${escapeHtml(formatQtyNum(it.quantity))} ${escapeHtml(it.unit)}</span></div>
-                      <div class="who-tag">Как сравнивать этот товар перед походом?</div>
-                    </div>
-                  </div>
-                  <div class="mode-pills">
-                    <button class="mode-btn" type="button" data-set-mode="sku" data-mode-cat="${it.catalog_id || ""}" data-mode-name="${escapeHtml(it.name)}" data-mode-note="${escapeHtml(it.note || "")}">⭐ Бренд / эталон</button>
-                    <button class="mode-btn ${it.suggested_mode === "generic" ? "suggested" : ""}" type="button" data-set-mode="generic" data-mode-cat="${it.catalog_id || ""}" data-mode-name="${escapeHtml(it.name)}">🏷️ Общий (по ₸/кг)</button>
-                    <button class="mode-btn ${it.suggested_mode === "market" ? "suggested" : ""}" type="button" data-set-mode="market" data-mode-cat="${it.catalog_id || ""}" data-mode-name="${escapeHtml(it.name)}">🥬 Базар / развес</button>
-                  </div>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>
-      </section>`
-    : "";
-
-  const superHtml = superItems.length
-    ? `<section class="cat-group">
-        <div class="cat-header">
-          <span class="cat-title">🏪 Супермаркет и онлайн (⭐ эталоны и 🏷️ общие)</span>
-          <span class="cat-badge">${superItems.length}</span>
+          <span class="cat-title">🛒 Товары из списка</span>
+          <span class="cat-badge">${shopItems.length}</span>
         </div>
         <div>
-          ${superItems
+          ${shopItems
             .map((p) => {
               const meta = cats.find((x) => x.id === p.category) || { emoji: "📦" };
-              const isSku = p.price_mode === "sku";
-              const modeTag = isSku
-                ? `<span class="sku-badge">⭐ Эталон${p.preferred_sku ? `: ${escapeHtml(p.preferred_sku)}` : " (выберите бренд)"}</span>`
-                : `<span class="note-pill">🏷️ Общий · по ${escapeHtml(p.base_label)}</span>`;
+              const hasBrand = Boolean(p.preferred_sku);
+              const isEditingBrand = Boolean(p.catalog_id && card._editingBrandCatId === p.catalog_id);
+              const brandTag = hasBrand
+                ? `<span class="sku-badge" style="cursor:pointer" data-edit-brand-cat="${p.catalog_id || ""}" title="Нажмите, чтобы изменить или сбросить бренд">⭐ Бренд: ${escapeHtml(p.preferred_sku)} ✏️</span>`
+                : "";
               const storesHtml = (p.stores || []).length
                 ? `<div class="item-meta">
                     ${p.stores
@@ -176,7 +147,7 @@ function renderDealsTab(card, ctx) {
               const onlineBestHtml = ob
                 ? `<div class="online-best-box">
                     <div>
-                      <b>${ob.grounded ? "🌐" : "💡"} Лучшее: ${escapeHtml(ob.store)}</b> — ${escapeHtml(ob.product_title)}
+                      <b>${ob.grounded ? "🌐" : "💡"} ИИ нашёл: ${escapeHtml(ob.store)}</b> — ${escapeHtml(ob.product_title)}
                       ${ob.is_promo ? `<span class="promo-badge">🔥 Акция${ob.discount_pct ? ` -${ob.discount_pct}%` : ""}</span>` : ""}
                     </div>
                     <div style="font-weight:800;white-space:nowrap">
@@ -184,12 +155,21 @@ function renderDealsTab(card, ctx) {
                     </div>
                   </div>`
                 : "";
+              const inlineBrandForm = isEditingBrand
+                ? `<form class="inline-brand-form" data-inline-brand-cat="${p.catalog_id}" style="margin-top:6px">
+                    <div class="quick-row">
+                      <input name="brand_query" type="text" placeholder="Уточните марку / вес (пусто = сбросить)" value="${escapeHtml(p.preferred_sku || "")}" style="flex:1;min-width:0;padding:7px 10px;border-radius:10px;border:1px solid var(--divider-color, rgba(128,128,128,0.3));background:var(--primary-background-color, #f5f5f5);color:var(--primary-text-color, #212121);font-size:13px" />
+                      <button class="btn-sku-pick" type="submit" style="padding:7px 10px;font-size:12px">💾</button>
+                      <button class="btn-ghost" type="button" data-cancel-brand="1" style="padding:7px 9px;font-size:12px">✕</button>
+                    </div>
+                  </form>`
+                : "";
               return `
                 <div class="deal-card">
                   <div class="deal-top">
                     <div class="item-main" ${p.catalog_id ? `data-edit-cat="${p.catalog_id}"` : ""}>
                       <div class="item-name">${escapeHtml(meta.emoji)} ${escapeHtml(p.name)} <span class="who-tag">· ${escapeHtml(formatQtyNum(p.quantity))} ${escapeHtml(p.unit)}</span></div>
-                      <div class="item-meta">${modeTag}</div>
+                      ${brandTag ? `<div class="item-meta">${brandTag}</div>` : ""}
                     </div>
                     <div class="deal-price-col">
                       <div class="deal-price-big">
@@ -202,6 +182,7 @@ function renderDealsTab(card, ctx) {
                   ${p.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(p.shrinkflation_note)}</span></div>` : ""}
                   ${storesHtml}
                   ${onlineBestHtml}
+                  ${inlineBrandForm}
                   <div class="deal-actions-row">
                     <div class="store-links">
                       ${(p.links || [])
@@ -209,10 +190,14 @@ function renderDealsTab(card, ctx) {
                         .join("")}
                     </div>
                     <div style="display:flex;gap:5px;align-items:center">
-                      <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id || ""}" data-compare-name="${escapeHtml(p.name)}" data-compare-note="${escapeHtml(p.note || "")}" data-compare-mode="${escapeHtml(p.price_mode)}">
-                        ${isSku && !p.preferred_sku ? "⭐ Выбрать бренд" : "🔍 Варианты и цены"}
+                      ${
+                        p.catalog_id && !isEditingBrand
+                          ? `<button class="btn-ghost" type="button" data-edit-brand-cat="${p.catalog_id}" title="Уточнить конкретную марку или вес для поиска">${hasBrand ? "✏️" : "✏️ Бренд"}</button>`
+                          : ""
+                      }
+                      <button class="btn-online-compare" type="button" data-compare-cat="${p.catalog_id || ""}" data-compare-name="${escapeHtml(p.name)}" data-compare-note="${escapeHtml(p.note || "")}" data-compare-mode="${escapeHtml(p.price_mode || "")}">
+                        🤖 Цены ИИ
                       </button>
-                      <button class="btn-ghost" type="button" data-set-mode="market" data-mode-cat="${p.catalog_id || ""}" title="Перенести в Базар / убрать из онлайн-сравнения">🥬</button>
                     </div>
                   </div>
                 </div>
@@ -226,7 +211,7 @@ function renderDealsTab(card, ctx) {
   const marketHtml = marketItems.length
     ? `<section class="cat-group">
         <div class="cat-header">
-          <span class="cat-title">🥬 На базар / свежий отдел (развес, без SKU)</span>
+          <span class="cat-title">🥬 Базар / развес</span>
           <span class="cat-badge">${marketItems.length}</span>
         </div>
         <div class="item-list">
@@ -245,7 +230,7 @@ function renderDealsTab(card, ctx) {
                     <div class="item-name" style="font-size:15px">${escapeHtml(meta.emoji)} ${escapeHtml(p.name)} <span class="who-tag">· ${escapeHtml(formatQtyNum(p.quantity))} ${escapeHtml(p.unit)}</span></div>
                     <div class="who-tag">💡 ${escapeHtml(rangeText)}${p.last_days_ago !== null ? ` · последний раз ${escapeHtml(formatDaysAgo(p.last_days_ago))}` : ""}</div>
                   </div>
-                  <button class="btn-ghost" type="button" data-set-mode="generic" data-mode-cat="${p.catalog_id || ""}" title="Перевести в супермаркет (по ₸/кг)">🏪</button>
+                  <button class="btn-ghost" type="button" data-set-mode="generic" data-mode-cat="${p.catalog_id || ""}" title="Показать ссылки на магазины">🏪</button>
                 </div>
               `;
             })
@@ -254,5 +239,5 @@ function renderDealsTab(card, ctx) {
       </section>`
     : "";
 
-  return `${headerCard}${basketHtml}${unclassHtml}${superHtml}${marketHtml}`;
+  return `${headerCard}${basketHtml}${shopHtml}${marketHtml}`;
 }

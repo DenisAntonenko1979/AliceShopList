@@ -39,7 +39,7 @@ function renderModals(card, ctx) {
                               it.is_packaged
                                 ? `<label class="who-tag" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;margin-top:2px">
                                     <input type="checkbox" data-rcpt-sku="${idx}" ${it.set_as_sku ? "checked" : ""} />
-                                    <span>⭐ Сделать эталоном семьи (SKU)</span>
+                                    <span>⭐ Запомнить этот бренд для поиска цен</span>
                                   </label>`
                                 : ""
                             }
@@ -117,16 +117,16 @@ function renderModals(card, ctx) {
               <input name="default_note" type="text" placeholder="Бренд, жирность..." value="${escapeHtml(card._editingCatalog.default_note || "")}" />
             </label>
             <label class="field">
-              <span>Режим сравнения в «🏷️ Выгода»</span>
+              <span>Где искать в «🏷️ Выгода»</span>
               <select name="price_mode">
-                <option value="" ${!card._editingCatalog.price_mode ? "selected" : ""}>❓ Не задан (спросить в конвейере)</option>
-                <option value="sku" ${card._editingCatalog.price_mode === "sku" ? "selected" : ""}>⭐ Эталонный бренд / SKU (строго этот продукт)</option>
-                <option value="generic" ${card._editingCatalog.price_mode === "generic" ? "selected" : ""}>🏷️ Общий фасованный (сравнение по ₸/кг и ₸/л)</option>
-                <option value="market" ${card._editingCatalog.price_mode === "market" ? "selected" : ""}>🥬 Базар / развес (без онлайн-сравнения)</option>
+                <option value="" ${!card._editingCatalog.price_mode ? "selected" : ""}>🛒 Супермаркеты и онлайн</option>
+                <option value="sku" ${card._editingCatalog.price_mode === "sku" ? "selected" : ""}>⭐ Конкретный бренд / марка</option>
+                <option value="generic" ${card._editingCatalog.price_mode === "generic" ? "selected" : ""}>🏷️ Любой бренд (по цене за кг/л)</option>
+                <option value="market" ${card._editingCatalog.price_mode === "market" ? "selected" : ""}>🥬 Базар / развес (без онлайн-поиска)</option>
               </select>
             </label>
             <label class="field">
-              <span>⭐ Эталонный бренд / SKU (для режима «Эталон»)</span>
+              <span>⭐ Любимый бренд / марка (необязательно)</span>
               <input name="preferred_sku" type="text" placeholder="Например: Пельмени Барон Говядина 800 г" value="${escapeHtml(card._editingCatalog.preferred_sku || "")}" />
             </label>
             <div class="modal-actions">
@@ -358,24 +358,24 @@ function renderModals(card, ctx) {
       ? `<div id="compare-modal-backdrop" class="modal-backdrop">
           <div class="modal" style="max-width:540px;max-height:88vh;display:flex;flex-direction:column">
             <div class="modal-header">
-              <span>🔍 ${card._priceCompareLoading ? "Ищу цены в Алматы..." : `Где дешевле: ${escapeHtml(card._priceCompareResult.product)}`}</span>
+              <span>🤖 ${card._priceCompareLoading ? "Ищу цены в Алматы..." : `Цены через ИИ: ${escapeHtml(card._priceCompareResult.product)}`}</span>
               ${!card._priceCompareLoading ? `<button id="compare-modal-close" class="icon-btn" type="button">✕</button>` : ""}
             </div>
             <div class="modal-body" style="overflow-y:auto">
               ${
                 card._priceCompareLoading
                   ? `<div class="empty-state" style="border:none;padding:24px 8px">
-                      <div class="empty-icon">🔍</div>
-                      <div class="empty-title">Проверяю Magnum, Kaspi, Arbuz.kz и Small...</div>
-                      <div class="empty-sub">Сравниваю актуальные цены и пересчитываю в ₸/кг и ₸/л</div>
+                      <div class="empty-icon">🤖</div>
+                      <div class="empty-title">Ищу варианты в Magnum, Kaspi, Arbuz.kz и Small...</div>
+                      <div class="empty-sub">Пересчитываю цены в ₸/кг и ₸/л для удобного сравнения</div>
                     </div>`
                   : `
                     <div class="macro-row">
-                      <span class="macro-pill">${card._priceCompareResult.grounded ? "🌐 Живой поиск Google" : "💡 Ориентир по Алматы"}</span>
-                      ${card._priceCompareResult.preferred_sku ? `<span class="sku-badge">⭐ Эталон: ${escapeHtml(card._priceCompareResult.preferred_sku)}</span>` : ""}
+                      <span class="macro-pill">${card._priceCompareResult.grounded ? "🌐 Поиск Google" : "💡 Примерный ориентир (Алматы)"}</span>
+                      ${card._priceCompareResult.preferred_sku ? `<span class="sku-badge">⭐ Бренд: ${escapeHtml(card._priceCompareResult.preferred_sku)}</span>` : ""}
                       ${
                         card._priceCompareResult.your_last_price !== null && card._priceCompareResult.your_last_price !== undefined
-                          ? `<span class="macro-pill">🏠 Ваша цена: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
+                          ? `<span class="macro-pill">🏠 Вы брали за: ${escapeHtml(formatMoney(card._priceCompareResult.your_last_price, currency))}</span>`
                           : ""
                       }
                       ${card._priceCompareResult.cached ? `<span class="who-tag">⚡ кеш 12ч</span>` : ""}
@@ -410,10 +410,10 @@ function renderModals(card, ctx) {
                                 </div>
                                 ${off.shrinkflation_note ? `<div><span class="shrink-badge">${escapeHtml(off.shrinkflation_note)}</span></div>` : ""}
                                 <div class="deal-actions-row">
-                                  ${off.url ? `<a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть предложение ↗</a>` : `<span></span>`}
+                                  ${off.url ? `<a class="store-link-btn" href="${escapeHtml(off.url)}" target="_blank" rel="noopener">Открыть товар ↗</a>` : `<span></span>`}
                                   ${
                                     card._priceCompareResult.catalog_id
-                                      ? `<button class="btn-sku-pick" type="button" data-pick-sku-cat="${card._priceCompareResult.catalog_id}" data-pick-sku-title="${escapeHtml(off.product_title)}">⭐ Наш эталон</button>`
+                                      ? `<button class="btn-sku-pick" type="button" data-pick-sku-cat="${card._priceCompareResult.catalog_id}" data-pick-sku-title="${escapeHtml(off.product_title)}">⭐ Выбрать этот бренд</button>`
                                       : ""
                                   }
                                 </div>
@@ -422,9 +422,9 @@ function renderModals(card, ctx) {
                               )
                               .join("")}
                           </div>`
-                        : `<div class="empty-state" style="padding:18px"><div class="empty-sub">Точных онлайн-цен в поиске не нашлось — откройте витрины напрямую ниже.</div></div>`
+                        : `<div class="empty-state" style="padding:18px"><div class="empty-sub">ИИ не нашёл точных цен — откройте магазины напрямую ниже.</div></div>`
                     }
-                    <div class="section-label" style="margin-top:4px">Открыть поиск напрямую (Алматы):</div>
+                    <div class="section-label" style="margin-top:4px">Посмотреть все варианты напрямую в магазине:</div>
                     <div class="store-links">
                       ${(card._priceCompareResult.links || buildStoreLinksLocal(card._priceCompareResult.query))
                         .map((lk) => `<a class="store-link-btn" href="${escapeHtml(lk.url)}" target="_blank" rel="noopener">${escapeHtml(lk.emoji)} ${escapeHtml(lk.name)} ↗</a>`)
@@ -433,16 +433,17 @@ function renderModals(card, ctx) {
                     ${
                       card._priceCompareResult.catalog_id
                         ? `<form id="manual-sku-form" data-sku-cat="${card._priceCompareResult.catalog_id}" style="margin-top:6px">
-                            <div class="section-label">Или задать свой эталон (бренд/сорт) вручную:</div>
+                            <div class="section-label">Искать конкретный бренд / марку (необязательно):</div>
                             <div class="quick-row">
-                              <input name="manual_sku" type="text" placeholder="Например: Пельмени Барон Говядина 800 г" value="${escapeHtml(card._priceCompareResult.preferred_sku || "")}" style="flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid var(--divider-color, rgba(128,128,128,0.3));background:var(--primary-background-color, #f5f5f5);color:var(--primary-text-color, #212121);font-size:13px" />
-                              <button class="btn-sku-pick" type="submit" style="padding:8px 11px;font-size:12px">⭐ Сохранить</button>
+                              <input name="manual_sku" type="text" placeholder="Например: Колбаски Беккер говяжьи 400 г" value="${escapeHtml(card._priceCompareResult.preferred_sku || "")}" style="flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid var(--divider-color, rgba(128,128,128,0.3));background:var(--primary-background-color, #f5f5f5);color:var(--primary-text-color, #212121);font-size:13px" />
+                              <button class="btn-sku-pick" type="submit" style="padding:8px 11px;font-size:12px">💾 Запомнить</button>
+                              ${card._priceCompareResult.preferred_sku ? `<button id="btn-clear-sku" class="btn-ghost" type="button" data-clear-sku-cat="${card._priceCompareResult.catalog_id}" style="padding:8px 9px;font-size:12px" title="Сбросить бренд">✕</button>` : ""}
                             </div>
                           </form>`
                         : ""
                     }
                     <div class="modal-actions">
-                      <button id="btn-refresh-compare" class="btn-ghost" type="button">🔄 Свежий поиск</button>
+                      <button id="btn-refresh-compare" class="btn-ghost" type="button">🔄 Обновить цены</button>
                       <button id="btn-close-compare-ok" class="btn-primary" type="button">Готово</button>
                     </div>
                   `

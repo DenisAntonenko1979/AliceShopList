@@ -42,7 +42,7 @@ async def analyze_active_list(request: Request, body: AnalyzeListBody) -> dict[s
     require_owned_list(db, body.list_id, hh_id)
 
     deals = db.get_active_list_deals(list_id=body.list_id, currency=cfg.currency, household_id=hh_id)
-    targets = deals["supermarket_items"][:8]
+    targets = (deals["supermarket_items"] + deals["unclassified_items"])[:8]
     if not targets:
         deals["categories"] = categories_as_dicts()
         deals["known_stores"] = list(KNOWN_STORES)

@@ -17,6 +17,7 @@ class AliceShoppingCard extends HTMLElement {
     this._activeDeals = null;
     this._dealsLoading = false;
     this._dealsAnalyzing = false;
+    this._editingBrandCatId = null;
     this._menuSubTab = "recipe"; // "recipe" | "holiday" | "favorites" | "nutrition"
     this._recipeQuery = "";
     this._recipeServings = 4;
@@ -565,19 +566,29 @@ class AliceShoppingCard extends HTMLElement {
   }
 
   async _handlePickSku(catalogId, skuTitle) {
-    if (!catalogId || !skuTitle) return;
+    if (!catalogId) return;
+    const clean = (skuTitle || "").trim();
     try {
-      await this._api("PATCH", `catalog/${catalogId}`, {
-        price_mode: "sku",
-        preferred_sku: skuTitle,
-        is_packaged: true,
-      });
+      if (clean) {
+        await this._api("PATCH", `catalog/${catalogId}`, {
+          price_mode: "sku",
+          preferred_sku: clean,
+          is_packaged: true,
+        });
+        this._showToast(`⭐ Бренд сохранён: ${clean}`);
+      } else {
+        await this._api("PATCH", `catalog/${catalogId}`, {
+          price_mode: "generic",
+          preferred_sku: "",
+        });
+        this._showToast("Бренд сброшен — ищем по названию товара");
+      }
+      this._editingBrandCatId = null;
       this._priceCompareResult = null;
-      this._showToast(`⭐ Эталон сохранён: ${skuTitle}`);
       await this._loadState(true);
       if (this._activeTab === "deals") await this._loadActiveDeals(true);
     } catch (err) {
-      this._showToast("Не удалось сохранить эталон");
+      this._showToast("Не удалось сохранить бренд");
     }
   }
 
@@ -1124,7 +1135,38 @@ class AliceShoppingCard extends HTMLElement {
       e.preventDefault();
       const cid = Number(e.target.dataset.skuCat);
       const val = e.target.querySelector('[name="manual_sku"]')?.value?.trim() || "";
-      if (cid && val) this._handlePickSku(cid, val);
+      if (cid) this._handlePickSku(cid, val);
+    });
+    root.querySelector("#btn-clear-sku")?.addEventListener("click", (e) => {
+      const cid = Number(e.currentTarget.dataset.clearSkuCat);
+      if (cid) this._handlePickSku(cid, "");
+    });
+    root.querySelectorAll("[data-edit-brand-cat]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const cid = Number(el.dataset.editBrandCat);
+        if (!cid) return;
+        this._editingBrandCatId = this._editingBrandCatId === cid ? null : cid;
+        this._render();
+        if (this._editingBrandCatId) {
+          root.querySelector(`.inline-brand-form[data-inline-brand-cat="${cid}"] input`)?.focus();
+        }
+      });
+    });
+    root.querySelectorAll("[data-cancel-brand]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._editingBrandCatId = null;
+        this._render();
+      });
+    });
+    root.querySelectorAll(".inline-brand-form").forEach((form) => {
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const cid = Number(form.dataset.inlineBrandCat);
+        const val = form.querySelector('[name="brand_query"]')?.value?.trim() || "";
+        if (cid) this._handlePickSku(cid, val);
+      });
     });
     root.querySelectorAll("[data-compare-cat]").forEach((el) => {
       el.addEventListener("click", (e) => {
